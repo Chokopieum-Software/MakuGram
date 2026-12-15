@@ -56,6 +56,11 @@ bool IsRussianConsonant(QChar c) {
 
 QString NormalizeHiddenIdentifierKey(const QString &value) {
 	auto clean = value.trimmed().toLower();
+	if (clean.startsWith(u"p:"_q)) {
+		bool ok = false;
+		const auto id = clean.mid(2).toULongLong(&ok);
+		return (ok && id > 0) ? (u"p:"_q + QString::number(id)) : QString();
+	}
 	if (clean.startsWith(u"https://t.me/"_q)) {
 		clean = clean.mid(13);
 	} else if (clean.startsWith(u"http://t.me/"_q)) {
@@ -231,6 +236,16 @@ Settings::Settings() {
 	_disableReactionAnimations = s.value("disableReactionAnimations", false).toBool();
 	_disableStories = s.value("disableStories", false).toBool();
 	_disableNewsFeed = s.value("disableNewsFeed", false).toBool();
+	_showProxyInMenu = s.value("showProxyInMenu", true).toBool();
+	_showMakuGramInMenu = s.value("showMakuGramInMenu", false).toBool();
+	_showFavoriteChannelsInMenu = s.value("showFavoriteChannelsInMenu", false).toBool();
+	_showFavoriteChatsInMenu = s.value("showFavoriteChatsInMenu", false).toBool();
+	_hideWalletButton = s.value("hideWalletButton", false).toBool();
+	_hideCreateGroupButton = s.value("hideCreateGroupButton", false).toBool();
+	_hideCreateChannelButton = s.value("hideCreateChannelButton", false).toBool();
+	_hideContactsButton = s.value("hideContactsButton", false).toBool();
+	_hideCallsButton = s.value("hideCallsButton", false).toBool();
+	_hideNightModeButton = s.value("hideNightModeButton", false).toBool();
 	_hidePhoneNumberInSettings = s.value("hidePhoneNumberInSettings", false).toBool();
 	_forwardWithoutAuthor = s.value("forwardWithoutAuthor", true).toBool();
 	_showMediaResolution = s.value("showMediaResolution", false).toBool();
@@ -783,6 +798,380 @@ rpl::producer<bool> Settings::disableNewsFeedChanges() const {
 	return _disableNewsFeedChanges.events();
 }
 
+bool Settings::showProxyInMenu() const {
+	return _showProxyInMenu;
+}
+
+void Settings::setShowProxyInMenu(bool enabled) {
+	if (_showProxyInMenu != enabled) {
+		_showProxyInMenu = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("showProxyInMenu", enabled);
+		_showProxyInMenuChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::showProxyInMenuChanges() const {
+	return _showProxyInMenuChanges.events();
+}
+
+bool Settings::showMakuGramInMenu() const {
+	return _showMakuGramInMenu;
+}
+
+void Settings::setShowMakuGramInMenu(bool enabled) {
+	if (_showMakuGramInMenu != enabled) {
+		_showMakuGramInMenu = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("showMakuGramInMenu", enabled);
+		_showMakuGramInMenuChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::showMakuGramInMenuChanges() const {
+	return _showMakuGramInMenuChanges.events();
+}
+
+bool Settings::showFavoriteChannelsInMenu() const {
+	return _showFavoriteChannelsInMenu;
+}
+
+void Settings::setShowFavoriteChannelsInMenu(bool enabled) {
+	if (_showFavoriteChannelsInMenu != enabled) {
+		_showFavoriteChannelsInMenu = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("showFavoriteChannelsInMenu", enabled);
+		_showFavoriteChannelsInMenuChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::showFavoriteChannelsInMenuChanges() const {
+	return _showFavoriteChannelsInMenuChanges.events();
+}
+
+std::vector<FavoriteChannelEntry> LoadAccountFavoriteEntries(
+		const QString &prefix,
+		uint64 accountUserId) {
+	QSettings s("MakuGram", "MakuGram");
+	const auto listKey = u"%1Order_%2"_q.arg(prefix).arg(accountUserId);
+	const auto datesKey = u"%1Dates_%2"_q.arg(prefix).arg(accountUserId);
+	const auto order = s.value(listKey).toStringList();
+	QMap<QString, qint64> dates;
+	LoadHiddenDates(datesKey, dates);
+
+	std::vector<FavoriteChannelEntry> result;
+	result.reserve(order.size());
+	for (const auto &clean : order) {
+		if (clean.isEmpty()) {
+			continue;
+		}
+		if (int(result.size()) >= kMaxFavoriteChannels) {
+			break;
+		}
+		QString displayId;
+		if (clean.startsWith(u"p:"_q)) {
+			displayId = clean;
+		} else {
+			bool ok = false;
+			const auto isNumeric = (clean.toULongLong(&ok) > 0 && ok);
+			displayId = isNumeric ? clean : ('@' + clean);
+		}
+		result.push_back({
+			.identifier = displayId,
+			.addedAt = dates.value(clean, 0),
+		});
+	}
+	return result;
+}
+
+bool AddAccountFavoriteEntry(
+		const QString &prefix,
+		uint64 accountUserId,
+		const QString &identifier) {
+	const auto clean = NormalizeHiddenIdentifierKey(identifier);
+	if (clean.isEmpty()) {
+		return false;
+	}
+	QSettings s("MakuGram", "MakuGram");
+	const auto listKey = u"%1Order_%2"_q.arg(prefix).arg(accountUserId);
+	const auto datesKey = u"%1Dates_%2"_q.arg(prefix).arg(accountUserId);
+	auto order = s.value(listKey).toStringList();
+	if (order.contains(clean) || order.size() >= kMaxFavoriteChannels) {
+		return false;
+	}
+	order.append(clean);
+	QMap<QString, qint64> dates;
+	LoadHiddenDates(datesKey, dates);
+	if (!dates.contains(clean)) {
+		dates[clean] = QDateTime::currentSecsSinceEpoch();
+	}
+	s.setValue(listKey, order);
+	SaveHiddenDates(datesKey, dates);
+	return true;
+}
+
+bool RemoveAccountFavoriteEntry(
+		const QString &prefix,
+		uint64 accountUserId,
+		const QString &identifier) {
+	const auto clean = NormalizeHiddenIdentifierKey(identifier);
+	if (clean.isEmpty()) {
+		return false;
+	}
+	QSettings s("MakuGram", "MakuGram");
+	const auto listKey = u"%1Order_%2"_q.arg(prefix).arg(accountUserId);
+	const auto datesKey = u"%1Dates_%2"_q.arg(prefix).arg(accountUserId);
+	auto order = s.value(listKey).toStringList();
+	if (order.removeAll(clean) <= 0) {
+		return false;
+	}
+	QMap<QString, qint64> dates;
+	LoadHiddenDates(datesKey, dates);
+	dates.remove(clean);
+	s.setValue(listKey, order);
+	SaveHiddenDates(datesKey, dates);
+	return true;
+}
+
+bool MoveAccountFavoriteEntry(
+		const QString &prefix,
+		uint64 accountUserId,
+		int fromIndex,
+		int toIndex) {
+	QSettings s("MakuGram", "MakuGram");
+	const auto listKey = u"%1Order_%2"_q.arg(prefix).arg(accountUserId);
+	auto order = s.value(listKey).toStringList();
+	if (fromIndex < 0
+		|| toIndex < 0
+		|| fromIndex >= order.size()
+		|| toIndex >= order.size()
+		|| fromIndex == toIndex) {
+		return false;
+	}
+	order.move(fromIndex, toIndex);
+	s.setValue(listKey, order);
+	return true;
+}
+
+void SetAccountFavoriteEntries(
+		const QString &prefix,
+		uint64 accountUserId,
+		const QStringList &orderedIdentifiers) {
+	QSettings s("MakuGram", "MakuGram");
+	const auto listKey = u"%1Order_%2"_q.arg(prefix).arg(accountUserId);
+	const auto datesKey = u"%1Dates_%2"_q.arg(prefix).arg(accountUserId);
+	QMap<QString, qint64> dates;
+	LoadHiddenDates(datesKey, dates);
+	QStringList next;
+	const auto now = QDateTime::currentSecsSinceEpoch();
+	for (const auto &raw : orderedIdentifiers) {
+		if (next.size() >= kMaxFavoriteChannels) {
+			break;
+		}
+		const auto clean = NormalizeHiddenIdentifierKey(raw);
+		if (!clean.isEmpty() && !next.contains(clean)) {
+			next.append(clean);
+			if (!dates.contains(clean)) {
+				dates[clean] = now;
+			}
+		}
+	}
+	for (auto it = dates.begin(); it != dates.end(); ) {
+		if (!next.contains(it.key())) {
+			it = dates.erase(it);
+		} else {
+			++it;
+		}
+	}
+	s.setValue(listKey, next);
+	SaveHiddenDates(datesKey, dates);
+}
+
+std::vector<FavoriteChannelEntry> Settings::favoriteChannelsEntries(uint64 accountUserId) const {
+	return LoadAccountFavoriteEntries(u"favoriteChannels"_q, accountUserId);
+}
+
+bool Settings::addFavoriteChannel(uint64 accountUserId, const QString &identifier) {
+	if (!AddAccountFavoriteEntry(u"favoriteChannels"_q, accountUserId, identifier)) {
+		return false;
+	}
+	_favoriteChannelsChanges.fire(true);
+	return true;
+}
+
+void Settings::removeFavoriteChannel(uint64 accountUserId, const QString &identifier) {
+	if (RemoveAccountFavoriteEntry(u"favoriteChannels"_q, accountUserId, identifier)) {
+		_favoriteChannelsChanges.fire(true);
+	}
+}
+
+void Settings::moveFavoriteChannel(uint64 accountUserId, int fromIndex, int toIndex) {
+	if (MoveAccountFavoriteEntry(u"favoriteChannels"_q, accountUserId, fromIndex, toIndex)) {
+		_favoriteChannelsChanges.fire(true);
+	}
+}
+
+void Settings::setFavoriteChannels(uint64 accountUserId, const QStringList &orderedIdentifiers) {
+	SetAccountFavoriteEntries(u"favoriteChannels"_q, accountUserId, orderedIdentifiers);
+	_favoriteChannelsChanges.fire(true);
+}
+
+rpl::producer<bool> Settings::favoriteChannelsChanges() const {
+	return _favoriteChannelsChanges.events();
+}
+
+bool Settings::showFavoriteChatsInMenu() const {
+	return _showFavoriteChatsInMenu;
+}
+
+void Settings::setShowFavoriteChatsInMenu(bool enabled) {
+	if (_showFavoriteChatsInMenu != enabled) {
+		_showFavoriteChatsInMenu = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("showFavoriteChatsInMenu", enabled);
+		_showFavoriteChatsInMenuChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::showFavoriteChatsInMenuChanges() const {
+	return _showFavoriteChatsInMenuChanges.events();
+}
+
+std::vector<FavoriteChannelEntry> Settings::favoriteChatsEntries(uint64 accountUserId) const {
+	return LoadAccountFavoriteEntries(u"favoriteChats"_q, accountUserId);
+}
+
+bool Settings::addFavoriteChat(uint64 accountUserId, const QString &identifier) {
+	if (!AddAccountFavoriteEntry(u"favoriteChats"_q, accountUserId, identifier)) {
+		return false;
+	}
+	_favoriteChatsChanges.fire(true);
+	return true;
+}
+
+void Settings::removeFavoriteChat(uint64 accountUserId, const QString &identifier) {
+	if (RemoveAccountFavoriteEntry(u"favoriteChats"_q, accountUserId, identifier)) {
+		_favoriteChatsChanges.fire(true);
+	}
+}
+
+void Settings::moveFavoriteChat(uint64 accountUserId, int fromIndex, int toIndex) {
+	if (MoveAccountFavoriteEntry(u"favoriteChats"_q, accountUserId, fromIndex, toIndex)) {
+		_favoriteChatsChanges.fire(true);
+	}
+}
+
+void Settings::setFavoriteChats(uint64 accountUserId, const QStringList &orderedIdentifiers) {
+	SetAccountFavoriteEntries(u"favoriteChats"_q, accountUserId, orderedIdentifiers);
+	_favoriteChatsChanges.fire(true);
+}
+
+rpl::producer<bool> Settings::favoriteChatsChanges() const {
+	return _favoriteChatsChanges.events();
+}
+
+bool Settings::hideWalletButton() const {
+	return _hideWalletButton;
+}
+
+void Settings::setHideWalletButton(bool enabled) {
+	if (_hideWalletButton != enabled) {
+		_hideWalletButton = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("hideWalletButton", enabled);
+		_hideWalletButtonChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::hideWalletButtonChanges() const {
+	return _hideWalletButtonChanges.events();
+}
+
+bool Settings::hideCreateGroupButton() const {
+	return _hideCreateGroupButton;
+}
+
+void Settings::setHideCreateGroupButton(bool enabled) {
+	if (_hideCreateGroupButton != enabled) {
+		_hideCreateGroupButton = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("hideCreateGroupButton", enabled);
+		_hideCreateGroupButtonChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::hideCreateGroupButtonChanges() const {
+	return _hideCreateGroupButtonChanges.events();
+}
+
+bool Settings::hideCreateChannelButton() const {
+	return _hideCreateChannelButton;
+}
+
+void Settings::setHideCreateChannelButton(bool enabled) {
+	if (_hideCreateChannelButton != enabled) {
+		_hideCreateChannelButton = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("hideCreateChannelButton", enabled);
+		_hideCreateChannelButtonChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::hideCreateChannelButtonChanges() const {
+	return _hideCreateChannelButtonChanges.events();
+}
+
+bool Settings::hideContactsButton() const {
+	return _hideContactsButton;
+}
+
+void Settings::setHideContactsButton(bool enabled) {
+	if (_hideContactsButton != enabled) {
+		_hideContactsButton = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("hideContactsButton", enabled);
+		_hideContactsButtonChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::hideContactsButtonChanges() const {
+	return _hideContactsButtonChanges.events();
+}
+
+bool Settings::hideCallsButton() const {
+	return _hideCallsButton;
+}
+
+void Settings::setHideCallsButton(bool enabled) {
+	if (_hideCallsButton != enabled) {
+		_hideCallsButton = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("hideCallsButton", enabled);
+		_hideCallsButtonChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::hideCallsButtonChanges() const {
+	return _hideCallsButtonChanges.events();
+}
+
+bool Settings::hideNightModeButton() const {
+	return _hideNightModeButton;
+}
+
+void Settings::setHideNightModeButton(bool enabled) {
+	if (_hideNightModeButton != enabled) {
+		_hideNightModeButton = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("hideNightModeButton", enabled);
+		_hideNightModeButtonChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::hideNightModeButtonChanges() const {
+	return _hideNightModeButtonChanges.events();
+}
+
 bool Settings::hidePhoneNumberInSettings() const {
 	return _hidePhoneNumberInSettings || _streamerMode;
 }
@@ -792,7 +1181,7 @@ void Settings::setHidePhoneNumberInSettings(bool enabled) {
 		_hidePhoneNumberInSettings = enabled;
 		QSettings s("MakuGram", "MakuGram");
 		s.setValue("hidePhoneNumberInSettings", enabled);
-		_hidePhoneNumberInSettingsChanges.fire_copy(enabled);
+		_hidePhoneNumberInSettingsChanges.fire_copy(hidePhoneNumberInSettings());
 	}
 }
 

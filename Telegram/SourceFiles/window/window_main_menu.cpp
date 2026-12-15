@@ -23,7 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/click_handler_types.h"
 #include "core/update_channel.h"
 #include "data/data_changes.h"
-#include "data/data_document_media.h"
+#include "data/data_channel.h"
 #include "data/data_folder.h"
 #include "data/data_group_call.h"
 #include "data/data_session.h"
@@ -31,7 +31,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_user.h"
 #include "info/profile/info_profile_badge.h"
 #include "info/profile/info_profile_emoji_status_panel.h"
-#include "info/profile/info_profile_icon.h"
 #include "info/stories/info_stories_widget.h"
 #include "info/info_memento.h"
 #include "lang/lang_keys.h"
@@ -40,7 +39,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
-#include "mtproto/mtproto_config.h"
+#include "makugram/makugram_lang.h"
+#include "makugram/makugram_settings.h"
+#include "makugram/settings_makugram.h"
 #include "settings/sections/settings_advanced.h"
 #include "settings/sections/settings_calls.h"
 #include "settings/sections/settings_information.h"
@@ -48,17 +49,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/localstorage.h"
 #include "storage/storage_account.h"
 #include "support/support_templates.h"
-#include "tde2e/tde2e_api.h"
-#include "tde2e/tde2e_integration.h"
 #include "ui/boxes/confirm_box.h"
-#include "ui/chat/chat_theme.h"
 #include "ui/controls/button_context_menu.h"
 #include "ui/controls/swipe_handler.h"
 #include "ui/controls/userpic_button.h"
 #include "ui/effects/snowflakes.h"
 #include "ui/effects/toggle_arrow.h"
+#include "ui/empty_userpic.h"
 #include "ui/text/text_options.h"
-#include "ui/text/text_utilities.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
@@ -696,6 +694,22 @@ void MainMenu::setupMenu() {
 		result->finishAnimating();
 		return result->entity();
 	};
+	const auto addToggleableAction = [&](
+			rpl::producer<QString> text,
+			IconDescriptor &&descriptor,
+			rpl::producer<bool> shown) {
+		const auto wrap = _menu->add(
+			object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
+				_menu,
+				CreateButtonWithIcon(
+					_menu,
+					std::move(text),
+					st::mainMenuButton,
+					std::move(descriptor))));
+		wrap->toggleOn(std::move(shown));
+		wrap->finishAnimating();
+		return wrap->entity();
+	};
 	if (!_controller->session().supportMode()) {
 		_menu->add(
 			CreateButtonWithIcon(
@@ -708,12 +722,14 @@ void MainMenu::setupMenu() {
 				Info::Stories::MakeMyProfile(controller->session().user()));
 		});
 
-		_menu->add(
-			CreateButtonWithIcon(
-				_menu,
-				tr::lng_proxy_settings(),
-				st::mainMenuButton,
-				{ &st::menuIconNetwork })
+		addToggleableAction(
+			tr::lng_proxy_settings(),
+			{ &st::menuIconNetwork },
+			rpl::single(
+				MakuGram::Settings::instance().showProxyInMenu()
+			) | rpl::then(
+				MakuGram::Settings::instance().showProxyInMenuChanges()
+			)
 		)->setClickedCallback([=] {
 			ProxiesBoxController::Show(controller);
 		});
@@ -724,33 +740,293 @@ void MainMenu::setupMenu() {
 			object_ptr<Ui::PlainShadow>(_menu),
 			{ 0, st::mainMenuSkip, 0, st::mainMenuSkip });
 
-		AddMyChannelsBox(addAction(
+		{
+			const auto session = &controller->session();
+			const auto accountUserId = session->userId().bare;
+			const auto resolveFavPeer = [=](const QString &identifier) -> PeerData* {
+				auto clean = identifier.trimmed().toLower();
+				if (clean.startsWith(u"p:"_q)) {
+					bool ok = false;
+					const auto rawPeer = clean.mid(2).toULongLong(&ok);
+					return (ok && rawPeer > 0) ? session->data().peerLoaded(PeerId(rawPeer)) : nullptr;
+				}
+				if (clean.startsWith('@')) {
+					clean.remove(0, 1);
+				}
+				if (clean.isEmpty()) {
+					return nullptr;
+				}
+				bool ok = false;
+				if (const auto rawId = clean.toULongLong(&ok); ok && rawId > 0) {
+					if (const auto ch = session->data().channelLoaded(ChannelId(rawId))) {
+						return ch;
+					}
+					if (const auto user = session->data().userLoaded(UserId(rawId))) {
+						return user;
+					}
+					if (const auto peer = session->data().peerLoaded(PeerId(rawId))) {
+						return peer;
+					}
+				}
+				return session->data().peerByUsername(clean);
+			};
+
+			const auto addFavoriteSection = [&](
+					Fn<bool()> isEnabled,
+					Fn<std::vector<MakuGram::FavoriteChannelEntry>()> getEntries,
+					Fn<void(const QString &)> removeEntry,
+					rpl::producer<bool> onChanged) {
+				const auto favWrap = _menu->add(
+					object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+						_menu,
+						object_ptr<Ui::VerticalLayout>(_menu)));
+				const auto favContainer = favWrap->entity();
+				const auto weakFavWrap = QPointer<Ui::SlideWrap<Ui::VerticalLayout>>(favWrap);
+				const auto weakFavContainer = QPointer<Ui::VerticalLayout>(favContainer);
+				const auto weakMenu = QPointer<Ui::VerticalLayout>(_menu);
+				const auto resolveAttempted = std::make_shared<QSet<QString>>();
+
+				const auto rebuildSection = [=] {
+					const auto container = weakFavContainer.data();
+					const auto wrap = weakFavWrap.data();
+					if (!container || !wrap) {
+						return;
+					}
+					container->clear();
+					const auto entries = getEntries();
+					if (!isEnabled() || entries.empty()) {
+						wrap->toggle(false, anim::type::instant);
+						return;
+					}
+
+					struct FavRowState {
+						Ui::PeerUserpicView userpic;
+					};
+
+					const auto rowHeight = st::mainMenuButton.padding.top()
+						+ st::mainMenuButton.style.font->height
+						+ st::mainMenuButton.padding.bottom();
+
+					for (const auto &entry : entries) {
+						const auto idText = entry.identifier;
+						auto cleanKey = idText.trimmed().toLower();
+						const auto isPeerKey = cleanKey.startsWith(u"p:"_q);
+						if (isPeerKey) {
+							cleanKey = cleanKey.mid(2);
+						} else if (cleanKey.startsWith('@')) {
+							cleanKey.remove(0, 1);
+						}
+						bool ok = false;
+						const auto isNumeric = isPeerKey || (cleanKey.toULongLong(&ok) > 0 && ok);
+						if (!isNumeric && !cleanKey.isEmpty() && !resolveFavPeer(idText) && !resolveAttempted->contains(cleanKey)) {
+							resolveAttempted->insert(cleanKey);
+							session->api().request(MTPcontacts_ResolveUsername(
+								MTP_flags(0),
+								MTP_string(cleanKey),
+								MTP_string(QString())
+							)).done([=](const MTPcontacts_ResolvedPeer &result) {
+								result.match([&](const MTPDcontacts_resolvedPeer &data) {
+									session->data().processUsers(data.vusers());
+									session->data().processChats(data.vchats());
+								});
+								if (const auto c = weakFavContainer.data()) {
+									for (const auto child : c->children()) {
+										if (const auto w = qobject_cast<QWidget*>(child)) {
+											w->update();
+										}
+									}
+								}
+							}).send();
+						}
+
+						const auto btn = container->add(
+							object_ptr<Ui::RippleButton>(container, st::mainMenuButton.ripple));
+						btn->resize(btn->width(), rowHeight);
+						const auto st = btn->lifetime().make_state<FavRowState>();
+
+						btn->paintRequest() | rpl::on_next([=] {
+							auto p = QPainter(btn);
+							auto hq = PainterHighQualityEnabler(p);
+							const auto over = btn->isOver() || btn->isDown();
+							p.fillRect(btn->rect(), over ? st::mainMenuButton.textBgOver : st::mainMenuButton.textBg);
+							btn->paintRipple(p, 0, 0);
+
+							constexpr auto kAvatarSize = 26;
+							const auto avatarLeft = st::mainMenuButton.iconLeft - 1;
+							const auto avatarTop = (btn->height() - kAvatarSize) / 2;
+							const auto peer = resolveFavPeer(idText);
+
+							if (peer) {
+								peer->paintUserpic(p, st->userpic, avatarLeft, avatarTop, kAvatarSize);
+							} else {
+								const auto letter = cleanKey.isEmpty() ? u"?"_q : cleanKey.left(1).toUpper();
+								Ui::EmptyUserpic(
+									Ui::EmptyUserpic::UserpicColor(qHash(cleanKey) % 8),
+									letter).paintCircle(p, avatarLeft, avatarTop, kAvatarSize, kAvatarSize);
+							}
+
+							const auto textLeft = st::mainMenuButton.padding.left();
+							const auto textWidth = std::max(40, btn->width() - textLeft - st::mainMenuButton.padding.right());
+							const auto title = peer
+								? peer->name()
+								: (isNumeric ? cleanKey : ('@' + cleanKey));
+							const auto &font = st::mainMenuButton.style.font;
+							const auto textTop = (btn->height() - font->height) / 2 + font->ascent;
+							p.setPen(over ? st::mainMenuButton.textFgOver : st::mainMenuButton.textFg);
+							p.setFont(font);
+							p.drawText(textLeft, textTop, font->elided(title, textWidth));
+						}, btn->lifetime());
+
+						btn->setClickedCallback([=] {
+							if (const auto peer = resolveFavPeer(idText)) {
+								controller->window().hideSettingsAndLayer();
+								controller->showPeerHistory(peer);
+								return;
+							}
+							if (!isNumeric && !cleanKey.isEmpty()) {
+								session->api().request(MTPcontacts_ResolveUsername(
+									MTP_flags(0),
+									MTP_string(cleanKey),
+									MTP_string(QString())
+								)).done([=](const MTPcontacts_ResolvedPeer &result) {
+									result.match([&](const MTPDcontacts_resolvedPeer &data) {
+										session->data().processUsers(data.vusers());
+										session->data().processChats(data.vchats());
+										if (const auto peer = session->data().peerLoaded(peerFromMTP(data.vpeer()))) {
+											controller->window().hideSettingsAndLayer();
+											controller->showPeerHistory(peer);
+										}
+									});
+								}).send();
+							}
+						});
+						Ui::SetupButtonContextMenu(btn, &st::popupMenuWithIcons, [=](
+								not_null<Ui::PopupMenu*> menu) {
+							menu->addAction(
+								MakuGram::Tr::Get(
+									QString::fromUtf8("Удалить из меню"),
+									u"Remove from menu"_q),
+								[=] {
+									crl::on_main(this, [=] {
+										removeEntry(idText);
+									});
+								},
+								&st::menuIconDelete);
+						});
+					}
+
+					container->add(
+						object_ptr<Ui::PlainShadow>(container),
+						{ 0, st::mainMenuSkip, 0, st::mainMenuSkip });
+
+					const auto targetW = (container->width() > 0)
+						? container->width()
+						: (weakMenu ? weakMenu->width() : 0);
+					if (targetW > 0) {
+						container->resizeToWidth(targetW);
+					}
+					wrap->toggle(true, anim::type::instant);
+				};
+
+				rebuildSection();
+
+				std::move(onChanged) | rpl::on_next([=] {
+					rebuildSection();
+				}, favWrap->lifetime());
+
+				session->downloaderTaskFinished() | rpl::on_next([=] {
+					if (const auto c = weakFavContainer.data()) {
+						for (const auto child : c->children()) {
+							if (const auto w = qobject_cast<QWidget*>(child)) {
+								w->update();
+							}
+						}
+					}
+				}, favWrap->lifetime());
+
+				session->changes().peerUpdates(
+					Data::PeerUpdate::Flag::Name
+						| Data::PeerUpdate::Flag::Photo
+						| Data::PeerUpdate::Flag::Username
+				) | rpl::on_next([=] {
+					if (const auto c = weakFavContainer.data()) {
+						for (const auto child : c->children()) {
+							if (const auto w = qobject_cast<QWidget*>(child)) {
+								w->update();
+							}
+						}
+					}
+				}, favWrap->lifetime());
+			};
+
+			addFavoriteSection(
+				[] { return MakuGram::Settings::instance().showFavoriteChatsInMenu(); },
+				[=] { return MakuGram::Settings::instance().favoriteChatsEntries(accountUserId); },
+				[=](const QString &id) { MakuGram::Settings::instance().removeFavoriteChat(accountUserId, id); },
+				rpl::merge(
+					MakuGram::Settings::instance().showFavoriteChatsInMenuChanges(),
+					MakuGram::Settings::instance().favoriteChatsChanges()));
+
+			addFavoriteSection(
+				[] { return MakuGram::Settings::instance().showFavoriteChannelsInMenu(); },
+				[=] { return MakuGram::Settings::instance().favoriteChannelsEntries(accountUserId); },
+				[=](const QString &id) { MakuGram::Settings::instance().removeFavoriteChannel(accountUserId, id); },
+				rpl::merge(
+					MakuGram::Settings::instance().showFavoriteChannelsInMenuChanges(),
+					MakuGram::Settings::instance().favoriteChannelsChanges()));
+		}
+
+		AddMyChannelsBox(addToggleableAction(
 			tr::lng_create_group_title(),
-			{ &st::menuIconGroups }
+			{ &st::menuIconGroups },
+			rpl::single(
+				!MakuGram::Settings::instance().hideCreateGroupButton()
+			) | rpl::then(
+				MakuGram::Settings::instance().hideCreateGroupButtonChanges()
+				| rpl::map([](bool hidden) { return !hidden; })
+			)
 		), controller, true)->addClickHandler([=](Qt::MouseButton which) {
 			if (which == Qt::LeftButton) {
 				controller->showNewGroup();
 			}
 		});
 
-		AddMyChannelsBox(addAction(
+		AddMyChannelsBox(addToggleableAction(
 			tr::lng_create_channel_title(),
-			{ &st::menuIconChannel }
+			{ &st::menuIconChannel },
+			rpl::single(
+				!MakuGram::Settings::instance().hideCreateChannelButton()
+			) | rpl::then(
+				MakuGram::Settings::instance().hideCreateChannelButtonChanges()
+				| rpl::map([](bool hidden) { return !hidden; })
+			)
 		), controller, false)->addClickHandler([=](Qt::MouseButton which) {
 			if (which == Qt::LeftButton) {
 				controller->showNewChannel();
 			}
 		});
 
-		addAction(
+		addToggleableAction(
 			tr::lng_menu_contacts(),
-			{ &st::menuIconUserShow }
+			{ &st::menuIconUserShow },
+			rpl::single(
+				!MakuGram::Settings::instance().hideContactsButton()
+			) | rpl::then(
+				MakuGram::Settings::instance().hideContactsButtonChanges()
+				| rpl::map([](bool hidden) { return !hidden; })
+			)
 		)->setClickedCallback([=] {
 			controller->show(PrepareContactsBox(controller));
 		});
-		addAction(
+		addToggleableAction(
 			tr::lng_menu_calls(),
-			{ &st::menuIconPhone }
+			{ &st::menuIconPhone },
+			rpl::single(
+				!MakuGram::Settings::instance().hideCallsButton()
+			) | rpl::then(
+				MakuGram::Settings::instance().hideCallsButtonChanges()
+				| rpl::map([](bool hidden) { return !hidden; })
+			)
 		)->setClickedCallback([=] {
 			::Calls::ShowCallsBox(controller);
 		});
@@ -764,9 +1040,17 @@ void MainMenu::setupMenu() {
 		addBadgedAction(
 			tr::lng_wallet_menu(),
 			{ &st::walletMenuIcon },
-			session->appConfig().value(
-			) | rpl::map([=] {
-				return session->appConfig().walletAvailable();
+			rpl::combine(
+				session->appConfig().value() | rpl::map([=] {
+					return session->appConfig().walletAvailable();
+				}),
+				rpl::single(
+					MakuGram::Settings::instance().hideWalletButton()
+				) | rpl::then(
+					MakuGram::Settings::instance().hideWalletButtonChanges()
+				)
+			) | rpl::map([](bool available, bool hidden) {
+				return available && !hidden;
 			}) | rpl::distinct_until_changed(),
 			QDate(2026, 10, 9),
 			14
@@ -834,9 +1118,29 @@ void MainMenu::setupMenu() {
 		controller->showSettings();
 	});
 
-	_nightThemeToggle = addAction(
+	addToggleableAction(
+		MakuGram::Tr::Value(
+			QString::fromUtf8("Функции MakuGram"),
+			u"MakuGram Features"_q),
+		{ &st::menuIconManage },
+		rpl::single(
+			MakuGram::Settings::instance().showMakuGramInMenu()
+		) | rpl::then(
+			MakuGram::Settings::instance().showMakuGramInMenuChanges()
+		)
+	)->setClickedCallback([=] {
+		controller->showSettings(Settings::MakuGramId());
+	});
+
+	_nightThemeToggle = addToggleableAction(
 		tr::lng_menu_night_mode(),
-		{ &st::menuIconNightMode }
+		{ &st::menuIconNightMode },
+		rpl::single(
+			!MakuGram::Settings::instance().hideNightModeButton()
+		) | rpl::then(
+			MakuGram::Settings::instance().hideNightModeButtonChanges()
+			| rpl::map([](bool hidden) { return !hidden; })
+		)
 	)->toggleOn(_nightThemeSwitches.events_starting_with(
 		Window::Theme::IsNightMode()
 	));

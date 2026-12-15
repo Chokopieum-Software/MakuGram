@@ -9,7 +9,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/platform/win/base_windows_winrt.h"
 #include "core/application.h"
-#include "core/core_settings.h"
 #include "core/sandbox.h"
 #include "core/version.h"
 #include "lang/lang_keys.h"
@@ -18,7 +17,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "platform/win/tray_win.h"
 #include "platform/win/wallet_protection_win.h"
 #include "platform/platform_integration.h"
-#include "platform/platform_specific.h"
 #include "mainwindow.h"
 #include "tray.h"
 #include "window/window_controller.h"

@@ -14,9 +14,15 @@ a custom Telegram Desktop client fork.
 #include "core/click_handler_types.h"
 #include "core/version.h"
 #include "data/data_changes.h"
+#include "data/data_channel.h"
+#include "data/data_folder.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
+#include "dialogs/dialogs_indexed_list.h"
+#include "dialogs/dialogs_main_list.h"
+#include "dialogs/dialogs_row.h"
+#include "history/history.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "settings/sections/settings_main.h"
@@ -1232,19 +1238,6 @@ void ShowProfileBox(not_null<Window::SessionController*> controller) {
 		AddCheckboxRow(
 			box,
 			Tr::Value(
-				QString::fromUtf8("Отключить новостную ленту"),
-				u"Disable News Feed"_q),
-			MakuGram::Settings::instance().disableNewsFeed(),
-			[=](bool checked) {
-				MakuGram::Settings::instance().setDisableNewsFeed(checked);
-			},
-			Tr::Value(
-				QString::fromUtf8("Убирает раздел \"Новости\" из бокового меню, а также кнопки добавления каналов в новостную ленту."),
-				u"Hides the \"News\" section from the main menu as well as buttons to add channels to the news feed."_q));
-
-		AddCheckboxRow(
-			box,
-			Tr::Value(
 				QString::fromUtf8("Автообновление счётчика подписчиков (10 сек)"),
 				u"Auto-refresh channel subscribers (10 sec)"_q),
 			MakuGram::Settings::instance().autoRefreshChannelSubscribers(),
@@ -1467,6 +1460,1264 @@ void ShowAppearanceBox(not_null<Window::SessionController*> controller) {
 	}));
 }
 
+enum class FavoritePeerKind {
+	Channels,
+	Chats,
+};
+
+[[nodiscard]] PeerData *ResolveFavoritePeer(
+		not_null<Main::Session*> session,
+		const QString &identifier) {
+	auto clean = identifier.trimmed().toLower();
+	if (clean.startsWith(u"p:"_q)) {
+		bool ok = false;
+		const auto rawPeer = clean.mid(2).toULongLong(&ok);
+		return (ok && rawPeer > 0) ? session->data().peerLoaded(PeerId(rawPeer)) : nullptr;
+	}
+	if (clean.startsWith('@')) {
+		clean.remove(0, 1);
+	}
+	if (clean.isEmpty()) {
+		return nullptr;
+	}
+	bool ok = false;
+	if (const auto rawId = clean.toULongLong(&ok); ok && rawId > 0) {
+		if (const auto ch = session->data().channelLoaded(ChannelId(rawId))) {
+			return ch;
+		}
+		if (const auto user = session->data().userLoaded(UserId(rawId))) {
+			return user;
+		}
+		if (const auto peer = session->data().peerLoaded(PeerId(rawId))) {
+			return peer;
+		}
+	}
+	return session->data().peerByUsername(clean);
+}
+
+[[nodiscard]] QString FavoritePeerStorageKey(not_null<PeerData*> peer) {
+	return u"p:"_q + QString::number(peer->id.value);
+}
+
+[[nodiscard]] bool MatchesFavoriteEntry(
+		not_null<PeerData*> peer,
+		const QString &entryId) {
+	auto clean = entryId.trimmed().toLower();
+	if (clean.startsWith(u"p:"_q)) {
+		return clean == FavoritePeerStorageKey(peer);
+	}
+	if (clean.startsWith('@')) {
+		clean.remove(0, 1);
+	}
+	if (clean.isEmpty()) {
+		return false;
+	}
+	const auto bare = peer->id.value & PeerId::kChatTypeMask;
+	if (clean == QString::number(bare)
+		|| clean == QString::number(peer->id.value)) {
+		return true;
+	}
+	const auto uname = peer->rawUsername().trimmed().toLower();
+	if (!uname.isEmpty() && clean == uname) {
+		return true;
+	}
+	for (const auto &u : peer->usernames()) {
+		auto cu = u.trimmed().toLower();
+		if (cu.startsWith('@')) {
+			cu.remove(0, 1);
+		}
+		if (!cu.isEmpty() && clean == cu) {
+			return true;
+		}
+	}
+	return false;
+}
+
+[[nodiscard]] std::vector<FavoriteChannelEntry> GetFavoriteEntries(
+		FavoritePeerKind kind,
+		uint64 accountUserId) {
+	return (kind == FavoritePeerKind::Channels)
+		? MakuGram::Settings::instance().favoriteChannelsEntries(accountUserId)
+		: MakuGram::Settings::instance().favoriteChatsEntries(accountUserId);
+}
+
+bool AddFavoriteEntry(
+		FavoritePeerKind kind,
+		uint64 accountUserId,
+		const QString &id) {
+	return (kind == FavoritePeerKind::Channels)
+		? MakuGram::Settings::instance().addFavoriteChannel(accountUserId, id)
+		: MakuGram::Settings::instance().addFavoriteChat(accountUserId, id);
+}
+
+void RemoveFavoriteEntry(
+		FavoritePeerKind kind,
+		uint64 accountUserId,
+		const QString &id) {
+	if (kind == FavoritePeerKind::Channels) {
+		MakuGram::Settings::instance().removeFavoriteChannel(accountUserId, id);
+	} else {
+		MakuGram::Settings::instance().removeFavoriteChat(accountUserId, id);
+	}
+}
+
+void MoveFavoriteEntry(
+		FavoritePeerKind kind,
+		uint64 accountUserId,
+		int fromIdx,
+		int toIdx) {
+	if (kind == FavoritePeerKind::Channels) {
+		MakuGram::Settings::instance().moveFavoriteChannel(accountUserId, fromIdx, toIdx);
+	} else {
+		MakuGram::Settings::instance().moveFavoriteChat(accountUserId, fromIdx, toIdx);
+	}
+}
+
+void SetFavoriteEntries(
+		FavoritePeerKind kind,
+		uint64 accountUserId,
+		const QStringList &ids) {
+	if (kind == FavoritePeerKind::Channels) {
+		MakuGram::Settings::instance().setFavoriteChannels(accountUserId, ids);
+	} else {
+		MakuGram::Settings::instance().setFavoriteChats(accountUserId, ids);
+	}
+}
+
+[[nodiscard]] rpl::producer<bool> FavoriteEntriesChanges(FavoritePeerKind kind) {
+	return (kind == FavoritePeerKind::Channels)
+		? MakuGram::Settings::instance().favoriteChannelsChanges()
+		: MakuGram::Settings::instance().favoriteChatsChanges();
+}
+
+void ShowFavoritePeerPickerBox(
+		not_null<Window::SessionController*> controller,
+		FavoritePeerKind kind) {
+	const auto isChannels = (kind == FavoritePeerKind::Channels);
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(kBoxContentWidth);
+		box->setMaxHeight(kBoxMaxHeight);
+		box->setTitle(isChannels
+			? Tr::Value(QString::fromUtf8("Выбрать каналы"), u"Select Channels"_q)
+			: Tr::Value(QString::fromUtf8("Выбрать чаты и группы"), u"Select Chats & Groups"_q));
+
+		const auto session = &controller->session();
+		const auto accountUserId = session->userId().bare;
+
+		std::vector<not_null<PeerData*>> allPeers;
+		QSet<quint64> seenPeers;
+		const auto collectFromList = [&](not_null<Dialogs::MainList*> list) {
+			for (const auto &row : list->indexed()->all()) {
+				const auto history = row->history();
+				if (!history) {
+					continue;
+				}
+				const auto peer = history->peer;
+				if (isChannels) {
+					if (!peer->isBroadcast()) {
+						continue;
+					}
+				} else {
+					if (peer->isBroadcast() || peer->isSelf()) {
+						continue;
+					}
+				}
+				if (seenPeers.contains(peer->id.value)) {
+					continue;
+				}
+				seenPeers.insert(peer->id.value);
+				allPeers.push_back(peer);
+			}
+		};
+		collectFromList(session->data().chatsList());
+		if (const auto archive = session->data().folderLoaded(Data::Folder::kId)) {
+			collectFromList(archive->chatsList());
+		}
+
+		const auto existingEntries = GetFavoriteEntries(kind, accountUserId);
+		struct PickerState {
+			QStringList orderedIds;
+			std::vector<not_null<PeerData*>> allPeers;
+		};
+		const auto state = std::make_shared<PickerState>();
+		state->allPeers = std::move(allPeers);
+		for (const auto &e : existingEntries) {
+			state->orderedIds.append(e.identifier);
+		}
+
+		const auto isSelected = [=](not_null<PeerData*> peer) -> int {
+			for (int i = 0; i < state->orderedIds.size(); ++i) {
+				if (MatchesFavoriteEntry(peer, state->orderedIds[i])) {
+					return i;
+				}
+			}
+			return -1;
+		};
+
+		const auto searchField = box->addRow(
+			object_ptr<Ui::InputField>(
+				box,
+				st::defaultInputField,
+				isChannels
+					? Tr::Value(QString::fromUtf8("Поиск среди ваших каналов..."), u"Search your channels..."_q)
+					: Tr::Value(QString::fromUtf8("Поиск среди ваших чатов..."), u"Search your chats..."_q)),
+			style::margins(
+				st::boxRowPadding.left(),
+				4,
+				st::boxRowPadding.right(),
+				st::boxMediumSkip));
+		searchField->setFocus();
+
+		const auto countLabel = box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				QString(),
+				st::boxDividerLabel),
+			style::margins(
+				st::boxRowPadding.left(),
+				0,
+				st::boxRowPadding.right(),
+				8));
+		const auto weakCount = QPointer<Ui::FlatLabel>(countLabel);
+		const auto updateCount = [=] {
+			if (const auto lbl = weakCount.data()) {
+				lbl->setText(Tr::Get(
+					QString::fromUtf8("Выбрано: %1 из %2")
+						.arg(state->orderedIds.size())
+						.arg(MakuGram::kMaxFavoriteChannels),
+					u"Selected: %1 of %2"_q
+						.arg(state->orderedIds.size())
+						.arg(MakuGram::kMaxFavoriteChannels)));
+			}
+		};
+		updateCount();
+
+		const auto listContainer = box->addRow(
+			object_ptr<Ui::VerticalLayout>(box),
+			QMargins());
+		const auto weakList = QPointer<Ui::VerticalLayout>(listContainer);
+
+		const auto rebuild = [=] {
+			const auto container = weakList.data();
+			if (!container) {
+				return;
+			}
+			container->clear();
+			const auto query = searchField->getLastText().trimmed().toLower();
+			int shown = 0;
+
+			struct RowState {
+				Ui::PeerUserpicView userpic;
+				bool hovered = false;
+			};
+
+			for (const auto peer : state->allPeers) {
+				const auto name = peer->rawName().trimmed();
+				const auto uname = peer->rawUsername().trimmed();
+				if (!query.isEmpty()) {
+					const auto matchName = name.toLower().contains(query);
+					const auto matchUser = uname.toLower().contains(query);
+					if (!matchName && !matchUser) {
+						continue;
+					}
+				}
+				++shown;
+				const auto row = container->add(
+					object_ptr<Ui::RpWidget>(container),
+					QMargins());
+				row->resize(row->width(), 62);
+				row->setCursor(style::cur_pointer);
+				const auto rs = row->lifetime().make_state<RowState>();
+
+				base::install_event_filter(row, [=](not_null<QEvent*> e) {
+					if (e->type() == QEvent::Enter) {
+						rs->hovered = true;
+						row->update();
+					} else if (e->type() == QEvent::Leave) {
+						rs->hovered = false;
+						row->update();
+					} else if (e->type() == QEvent::MouseButtonPress) {
+						const auto me = static_cast<QMouseEvent*>(e.get());
+						if (me->button() == Qt::LeftButton) {
+							const auto idx = isSelected(peer);
+							if (idx >= 0) {
+								state->orderedIds.removeAt(idx);
+							} else {
+								if (state->orderedIds.size() >= MakuGram::kMaxFavoriteChannels) {
+									controller->showToast(isChannels
+										? Tr::Get(
+											QString::fromUtf8("Можно выбрать максимум %1 каналов").arg(MakuGram::kMaxFavoriteChannels),
+											u"Maximum %1 channels allowed"_q.arg(MakuGram::kMaxFavoriteChannels))
+										: Tr::Get(
+											QString::fromUtf8("Можно выбрать максимум %1 чатов").arg(MakuGram::kMaxFavoriteChannels),
+											u"Maximum %1 chats allowed"_q.arg(MakuGram::kMaxFavoriteChannels)));
+									return base::EventFilterResult::Cancel;
+								}
+								state->orderedIds.append(FavoritePeerStorageKey(peer));
+							}
+							updateCount();
+							row->update();
+							return base::EventFilterResult::Cancel;
+						}
+					}
+					return base::EventFilterResult::Continue;
+				});
+
+				row->paintRequest() | rpl::on_next([=] {
+					auto p = QPainter(row);
+					auto hq = PainterHighQualityEnabler(p);
+					if (rs->hovered) {
+						p.fillRect(row->rect(), st::windowBgOver);
+					}
+
+					constexpr auto kAvatarSize = 40;
+					const auto avatarLeft = st::boxRowPadding.left();
+					const auto avatarTop = (row->height() - kAvatarSize) / 2;
+					peer->paintRawUserpic(p, rs->userpic, {
+						.position = QPoint(avatarLeft, avatarTop),
+						.size = kAvatarSize,
+						.shape = Ui::PeerUserpicShape::Circle,
+					});
+
+					constexpr auto kCheckSize = 22;
+					const auto checkLeft = row->width() - st::boxRowPadding.right() - kCheckSize;
+					const auto checkTop = (row->height() - kCheckSize) / 2;
+					const auto checked = (isSelected(peer) >= 0);
+
+					if (checked) {
+						p.setPen(Qt::NoPen);
+						p.setBrush(st::windowBgActive);
+						p.drawEllipse(QRectF(checkLeft, checkTop, kCheckSize, kCheckSize));
+						p.setPen(QPen(st::activeButtonFg->c, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+						p.drawLine(QPointF(checkLeft + 6.0, checkTop + 11.5), QPointF(checkLeft + 9.5, checkTop + 15.0));
+						p.drawLine(QPointF(checkLeft + 9.5, checkTop + 15.0), QPointF(checkLeft + 16.0, checkTop + 7.5));
+					} else {
+						p.setPen(QPen(st::windowSubTextFg->c, 1.5));
+						p.setBrush(Qt::NoBrush);
+						p.drawEllipse(QRectF(checkLeft + 1, checkTop + 1, kCheckSize - 2, kCheckSize - 2));
+					}
+
+					const auto textLeft = avatarLeft + kAvatarSize + 12;
+					const auto textWidth = std::max(40, checkLeft - 12 - textLeft);
+					const auto &titleFont = st::semiboldTextStyle.font;
+					const auto &subFont = st::defaultTextStyle.font;
+					const auto totalH = titleFont->height + 3 + subFont->height;
+					const auto topY = (row->height() - totalH) / 2;
+
+					p.setPen(st::windowBoldFg);
+					p.setFont(titleFont);
+					p.drawText(
+						textLeft,
+						topY + titleFont->ascent,
+						titleFont->elided(name.isEmpty() ? u"Chat"_q : name, textWidth));
+
+					QString sub;
+					if (!uname.isEmpty()) {
+						sub = '@' + uname;
+					} else if (peer->isBroadcast()) {
+						sub = Tr::Get(QString::fromUtf8("Частный канал"), u"Private channel"_q);
+					} else if (peer->isChat() || peer->isMegagroup()) {
+						sub = Tr::Get(QString::fromUtf8("Группа"), u"Group"_q);
+					} else if (const auto u = peer->asUser(); u && u->isBot()) {
+						sub = Tr::Get(QString::fromUtf8("Бот"), u"Bot"_q);
+					} else {
+						sub = Tr::Get(QString::fromUtf8("Личный чат"), u"Private chat"_q);
+					}
+					p.setPen(st::windowSubTextFg);
+					p.setFont(subFont);
+					p.drawText(
+						textLeft,
+						topY + titleFont->height + 3 + subFont->ascent,
+						subFont->elided(sub, textWidth));
+				}, row->lifetime());
+			}
+
+			if (shown == 0) {
+				container->add(
+					object_ptr<Ui::FlatLabel>(
+						container,
+						isChannels
+							? Tr::Value(QString::fromUtf8("Каналы не найдены."), u"No channels found."_q)
+							: Tr::Value(QString::fromUtf8("Чаты не найдены."), u"No chats found."_q),
+						st::boxDividerLabel),
+					style::margins(
+						st::boxRowPadding.left(),
+						10,
+						st::boxRowPadding.right(),
+						14));
+			}
+
+			if (container->width() > 0) {
+				container->resizeToWidth(container->width());
+			}
+		};
+
+		searchField->changes() | rpl::on_next(rebuild, searchField->lifetime());
+		session->downloaderTaskFinished() | rpl::on_next([=] {
+			if (const auto c = weakList.data()) {
+				for (const auto child : c->children()) {
+					if (const auto w = qobject_cast<QWidget*>(child)) {
+						w->update();
+					}
+				}
+			}
+		}, box->lifetime());
+
+		rebuild();
+
+		box->addButton(tr::lng_settings_save(), [=] {
+			SetFavoriteEntries(kind, accountUserId, state->orderedIds);
+			box->closeBox();
+		});
+		box->addButton(tr::lng_cancel(), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+class FavoritePeersListWidget final : public Ui::RpWidget {
+public:
+	FavoritePeersListWidget(
+		QWidget *parent,
+		not_null<Main::Session*> session,
+		FavoritePeerKind kind,
+		Fn<void(const QString &)> requestResolve)
+	: RpWidget(parent)
+	, _session(session)
+	, _accountUserId(session->userId().bare)
+	, _kind(kind)
+	, _requestResolve(std::move(requestResolve)) {
+		setMouseTracking(true);
+		reload();
+	}
+
+	void reload() {
+		if (_dragging) {
+			return;
+		}
+		_entries = GetFavoriteEntries(_kind, _accountUserId);
+		_userpics.resize(_entries.size());
+		for (auto &e : _entries) {
+			auto cleanKey = e.identifier.trimmed().toLower();
+			if (cleanKey.startsWith(u"p:"_q)) {
+				continue;
+			}
+			if (cleanKey.startsWith('@')) {
+				cleanKey.remove(0, 1);
+			}
+			bool ok = false;
+			const auto num = cleanKey.toULongLong(&ok);
+			if (!(ok && num > 0) && !ResolveFavoritePeer(_session, e.identifier)) {
+				_requestResolve(cleanKey);
+			}
+		}
+		updateHeight();
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		if (_entries.empty()) {
+			return;
+		}
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+
+		const auto leftPad = st::boxRowPadding.left();
+		const auto rightPad = st::boxRowPadding.right();
+		const auto cardW = std::max(100, width() - leftPad - rightPad);
+
+		const auto paintCard = [&](int i, int topY, bool isDragged) {
+			const auto &entry = _entries[i];
+			const auto idText = entry.identifier;
+			auto cleanKey = idText.trimmed().toLower();
+			const auto isPeerKey = cleanKey.startsWith(u"p:"_q);
+			if (isPeerKey) {
+				cleanKey = cleanKey.mid(2);
+			} else if (cleanKey.startsWith('@')) {
+				cleanKey.remove(0, 1);
+			}
+			bool ok = false;
+			const auto numericId = cleanKey.toULongLong(&ok);
+			const auto isNumeric = isPeerKey || (ok && numericId > 0);
+			const auto peer = ResolveFavoritePeer(_session, idText);
+
+			const auto cardRect = QRectF(leftPad, topY, cardW, kCardHeight);
+			QPainterPath path;
+			path.addRoundedRect(cardRect, st::roundRadiusLarge, st::roundRadiusLarge);
+			p.fillPath(path, isDragged ? st::windowBgOver : st::boxDividerBg);
+			if (isDragged) {
+				p.setPen(QPen(st::windowActiveTextFg->c, 1.5));
+				p.drawPath(path);
+			}
+
+			constexpr auto kAvatarSize = 42;
+			const auto avatarLeft = leftPad + 12;
+			const auto avatarTop = topY + (kCardHeight - kAvatarSize) / 2;
+
+			if (peer) {
+				peer->paintRawUserpic(p, _userpics[i], {
+					.position = QPoint(avatarLeft, avatarTop),
+					.size = kAvatarSize,
+					.shape = Ui::PeerUserpicShape::Circle,
+				});
+			} else {
+				const auto fallbackLetter = cleanKey.isEmpty()
+					? u"?"_q
+					: cleanKey.left(1).toUpper();
+				Ui::EmptyUserpic(
+					Ui::EmptyUserpic::UserpicColor(qHash(cleanKey) % 8),
+					fallbackLetter).paintCircle(
+						p,
+						avatarLeft,
+						avatarTop,
+						kAvatarSize,
+						kAvatarSize);
+			}
+
+			const auto closeRect = closeButtonRect(topY, cardW, leftPad);
+			const auto closeHovered = (!isDragged && _hoverCloseIndex == i);
+			p.setPen(QPen(
+				closeHovered ? st::windowBoldFg->c : st::windowSubTextFg->c,
+				1.8,
+				Qt::SolidLine,
+				Qt::RoundCap));
+			const auto cx = closeRect.center().x();
+			const auto cy = closeRect.center().y();
+			constexpr auto kCross = 5.0;
+			p.drawLine(QPointF(cx - kCross, cy - kCross), QPointF(cx + kCross, cy + kCross));
+			p.drawLine(QPointF(cx + kCross, cy - kCross), QPointF(cx - kCross, cy + kCross));
+
+			const auto textLeft = avatarLeft + kAvatarSize + 12;
+			const auto textRight = int(closeRect.left()) - 8;
+			const auto textWidth = std::max(40, textRight - textLeft);
+
+			QString titleLine;
+			if (peer) {
+				const auto rawName = peer->rawName().trimmed();
+				const auto uname = peer->rawUsername().trimmed();
+				if (!rawName.isEmpty() && !uname.isEmpty()) {
+					titleLine = u"%1 (@%2)"_q.arg(rawName, uname);
+				} else if (!rawName.isEmpty()) {
+					titleLine = rawName;
+				} else if (!uname.isEmpty()) {
+					titleLine = u"@%1"_q.arg(uname);
+				} else {
+					titleLine = idText;
+				}
+			} else {
+				const auto bareStr = isPeerKey
+					? QString::number(numericId & PeerId::kChatTypeMask)
+					: cleanKey;
+				titleLine = isNumeric
+					? ((_kind == FavoritePeerKind::Channels)
+						? Tr::Get(QString::fromUtf8("Канал %1").arg(bareStr), u"Channel %1"_q.arg(bareStr))
+						: Tr::Get(QString::fromUtf8("Чат %1").arg(bareStr), u"Chat %1"_q.arg(bareStr)))
+					: idText;
+			}
+
+			const auto dateValue = (entry.addedAt > 0)
+				? QDateTime::fromSecsSinceEpoch(entry.addedAt).toString(u"dd.MM.yyyy"_q)
+				: Tr::Get(QString::fromUtf8("ранее"), u"earlier"_q);
+			const auto dateLine = Tr::Get(
+				QString::fromUtf8("Добавлено: %1").arg(dateValue),
+				u"Added: %1"_q.arg(dateValue));
+
+			const auto &titleFont = st::semiboldTextStyle.font;
+			const auto &dateFont = st::boxDividerLabel.style.font;
+			const auto totalTextH = titleFont->height + 4 + dateFont->height;
+			const auto titleTop = topY + (kCardHeight - totalTextH) / 2;
+			const auto dateTop = titleTop + titleFont->height + 4;
+
+			p.setPen(st::windowBoldFg);
+			p.setFont(titleFont);
+			p.drawText(
+				textLeft,
+				titleTop + titleFont->ascent,
+				titleFont->elided(titleLine, textWidth));
+
+			p.setPen(st::windowSubTextFg);
+			p.setFont(dateFont);
+			p.drawText(
+				textLeft,
+				dateTop + dateFont->ascent,
+				dateFont->elided(dateLine, textWidth));
+		};
+
+		for (int i = 0; i < int(_entries.size()); ++i) {
+			if (_dragging && i == _dragIndex) {
+				continue;
+			}
+			paintCard(i, i * kStep, false);
+		}
+		if (_dragging && _dragIndex >= 0 && _dragIndex < int(_entries.size())) {
+			const auto maxTop = std::max(0, (int(_entries.size()) - 1) * kStep);
+			const auto draggedTop = std::clamp(_dragY - _dragOffsetY, 0, maxTop);
+			paintCard(_dragIndex, draggedTop, true);
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() != Qt::LeftButton || _entries.empty()) {
+			return;
+		}
+		const auto pos = e->pos();
+		const auto idx = indexAtY(pos.y());
+		if (idx < 0 || idx >= int(_entries.size())) {
+			return;
+		}
+		const auto leftPad = st::boxRowPadding.left();
+		const auto cardW = std::max(100, width() - leftPad - st::boxRowPadding.right());
+		const auto topY = idx * kStep;
+		if (closeButtonRect(topY, cardW, leftPad).contains(pos)) {
+			const auto id = _entries[idx].identifier;
+			RemoveFavoriteEntry(_kind, _accountUserId, id);
+			return;
+		}
+		if (_entries.size() > 1) {
+			_dragging = true;
+			_dragIndex = idx;
+			_dragY = pos.y();
+			_dragOffsetY = pos.y() - topY;
+			setCursor(Qt::ClosedHandCursor);
+			update();
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		const auto pos = e->pos();
+		if (_dragging && _dragIndex >= 0 && _dragIndex < int(_entries.size())) {
+			_dragY = pos.y();
+			const auto cardCenterY = (_dragY - _dragOffsetY) + (kCardHeight / 2);
+			const auto target = std::clamp(cardCenterY / kStep, 0, int(_entries.size()) - 1);
+			if (target != _dragIndex) {
+				if (_dragIndex < target) {
+					std::rotate(
+						_entries.begin() + _dragIndex,
+						_entries.begin() + _dragIndex + 1,
+						_entries.begin() + target + 1);
+					std::rotate(
+						_userpics.begin() + _dragIndex,
+						_userpics.begin() + _dragIndex + 1,
+						_userpics.begin() + target + 1);
+				} else {
+					std::rotate(
+						_entries.begin() + target,
+						_entries.begin() + _dragIndex,
+						_entries.begin() + _dragIndex + 1);
+					std::rotate(
+						_userpics.begin() + target,
+						_userpics.begin() + _dragIndex,
+						_userpics.begin() + _dragIndex + 1);
+				}
+				MoveFavoriteEntry(_kind, _accountUserId, _dragIndex, target);
+				_dragIndex = target;
+			}
+			update();
+			return;
+		}
+		const auto idx = indexAtY(pos.y());
+		int newHoverClose = -1;
+		if (idx >= 0 && idx < int(_entries.size())) {
+			const auto leftPad = st::boxRowPadding.left();
+			const auto cardW = std::max(100, width() - leftPad - st::boxRowPadding.right());
+			if (closeButtonRect(idx * kStep, cardW, leftPad).contains(pos)) {
+				newHoverClose = idx;
+				setCursor(style::cur_pointer);
+			} else if (_entries.size() > 1) {
+				setCursor(Qt::OpenHandCursor);
+			} else {
+				setCursor(style::cur_default);
+			}
+		} else {
+			setCursor(style::cur_default);
+		}
+		if (_hoverCloseIndex != newHoverClose) {
+			_hoverCloseIndex = newHoverClose;
+			update();
+		}
+	}
+
+	void mouseReleaseEvent(QMouseEvent *e) override {
+		if (_dragging) {
+			_dragging = false;
+			_dragIndex = -1;
+			setCursor(_entries.size() > 1 ? Qt::OpenHandCursor : style::cur_default);
+			reload();
+		}
+	}
+
+	void leaveEventHook(QEvent *e) override {
+		if (!_dragging && _hoverCloseIndex != -1) {
+			_hoverCloseIndex = -1;
+			update();
+		}
+	}
+
+private:
+	static constexpr auto kCardHeight = 68;
+	static constexpr auto kCardGap = 8;
+	static constexpr auto kStep = kCardHeight + kCardGap;
+
+	[[nodiscard]] int indexAtY(int y) const {
+		if (y < 0) return -1;
+		const auto idx = y / kStep;
+		if (idx < 0 || idx >= int(_entries.size())) return -1;
+		if ((y % kStep) > kCardHeight) return -1;
+		return idx;
+	}
+
+	[[nodiscard]] QRectF closeButtonRect(int topY, int cardW, int leftPad) const {
+		constexpr auto kSize = 32;
+		return QRectF(
+			leftPad + cardW - kSize - 8,
+			topY + (kCardHeight - kSize) / 2.0,
+			kSize,
+			kSize);
+	}
+
+	void updateHeight() {
+		const auto h = _entries.empty()
+			? 0
+			: int(_entries.size()) * kStep;
+		resize(width(), h);
+	}
+
+	not_null<Main::Session*> _session;
+	uint64 _accountUserId = 0;
+	FavoritePeerKind _kind = FavoritePeerKind::Channels;
+	Fn<void(const QString &)> _requestResolve;
+	std::vector<FavoriteChannelEntry> _entries;
+	std::vector<Ui::PeerUserpicView> _userpics;
+	bool _dragging = false;
+	int _dragIndex = -1;
+	int _dragY = 0;
+	int _dragOffsetY = 0;
+	int _hoverCloseIndex = -1;
+};
+
+void ShowFavoritePeersBox(
+		not_null<Window::SessionController*> controller,
+		FavoritePeerKind kind) {
+	const auto isChannels = (kind == FavoritePeerKind::Channels);
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(kBoxContentWidth);
+		box->setMaxHeight(kBoxMaxHeight);
+		box->setTitle(isChannels
+			? Tr::Value(QString::fromUtf8("Любимые каналы"), u"Favorite Channels"_q)
+			: Tr::Value(QString::fromUtf8("Любимые чаты"), u"Favorite Chats"_q));
+
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				isChannels
+					? Tr::Value(
+						QString::fromUtf8("Добавьте до 10 любимых каналов: введите @username или нажмите \"+\", чтобы выбрать из списка. Перетаскивайте карточки мышкой, чтобы менять порядок."),
+						u"Add up to 10 favorite channels: type @username or click \"+\" to pick from your list. Drag cards with your mouse to reorder."_q)
+					: Tr::Value(
+						QString::fromUtf8("Добавьте до 10 любимых чатов и групп: введите @username или нажмите \"+\", чтобы выбрать из списка. Перетаскивайте карточки мышкой, чтобы менять порядок."),
+						u"Add up to 10 favorite chats and groups: type @username or click \"+\" to pick from your list. Drag cards with your mouse to reorder."_q),
+				st::boxDividerLabel),
+			style::margins(
+				st::boxRowPadding.left(),
+				4,
+				st::boxRowPadding.right(),
+				st::boxMediumSkip),
+			style::al_justify);
+
+		const auto inputRow = box->addRow(
+			object_ptr<Ui::RpWidget>(box),
+			style::margins(
+				st::boxRowPadding.left(),
+				0,
+				st::boxRowPadding.right(),
+				st::boxMediumSkip));
+		const auto field = Ui::CreateChild<Ui::InputField>(
+			inputRow,
+			st::defaultInputField,
+			Tr::Value(
+				QString::fromUtf8("Введите @ник или нажмите +"),
+				u"Enter @username or click +"_q));
+		field->setFocus();
+
+		const auto addBtn = Ui::CreateChild<Ui::RoundButton>(
+			inputRow,
+			rpl::single(QString()),
+			AddPlusButtonStyle());
+		addBtn->setFullRadius(true);
+
+		constexpr auto kAddBtnSize = 36;
+		const auto plusIcon = Ui::CreateChild<Ui::RpWidget>(addBtn);
+		plusIcon->setAttribute(Qt::WA_TransparentForMouseEvents);
+		plusIcon->resize(kAddBtnSize, kAddBtnSize);
+		plusIcon->paintRequest() | rpl::on_next([=] {
+			auto p = QPainter(plusIcon);
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(QPen(st::activeButtonFg->c, 2.0, Qt::SolidLine, Qt::RoundCap));
+			const auto cx = plusIcon->width() / 2.0;
+			const auto cy = plusIcon->height() / 2.0;
+			constexpr auto kArm = 6.0;
+			p.drawLine(QPointF(cx - kArm, cy), QPointF(cx + kArm, cy));
+			p.drawLine(QPointF(cx, cy - kArm), QPointF(cx, cy + kArm));
+		}, plusIcon->lifetime());
+		plusIcon->show();
+
+		const auto layoutInputRow = [=] {
+			const auto w = inputRow->width();
+			if (w <= 0) {
+				return;
+			}
+			const auto fieldWidth = std::max(80, w - kAddBtnSize - 10);
+			field->resizeToWidth(fieldWidth);
+			const auto rowHeight = std::max(field->height(), kAddBtnSize);
+			inputRow->resize(w, rowHeight);
+			field->moveToLeft(0, std::max(0, (rowHeight - field->height()) / 2));
+			addBtn->resize(kAddBtnSize, kAddBtnSize);
+			addBtn->moveToRight(0, std::max(0, (rowHeight - kAddBtnSize) / 2));
+			plusIcon->resize(kAddBtnSize, kAddBtnSize);
+		};
+		inputRow->widthValue() | rpl::on_next([=](int) {
+			layoutInputRow();
+		}, inputRow->lifetime());
+		field->heightValue() | rpl::on_next([=](int) {
+			layoutInputRow();
+		}, inputRow->lifetime());
+		layoutInputRow();
+
+		const auto session = &controller->session();
+		const auto accountUserId = session->userId().bare;
+		const auto resolveAttempted = std::make_shared<QSet<QString>>();
+		const auto weakListPtr = std::make_shared<QPointer<FavoritePeersListWidget>>();
+
+		const auto requestResolveUsername = [=](const QString &usernameNoAt) {
+			const auto lower = usernameNoAt.toLower();
+			if (lower.isEmpty() || resolveAttempted->contains(lower)) {
+				return;
+			}
+			resolveAttempted->insert(lower);
+			session->api().request(MTPcontacts_ResolveUsername(
+				MTP_flags(0),
+				MTP_string(lower),
+				MTP_string(QString())
+			)).done([=](const MTPcontacts_ResolvedPeer &result) {
+				result.match([&](const MTPDcontacts_resolvedPeer &data) {
+					session->data().processUsers(data.vusers());
+					session->data().processChats(data.vchats());
+				});
+				if (const auto w = weakListPtr->data()) {
+					w->update();
+				}
+			}).send();
+		};
+
+		const auto listWidget = box->addRow(
+			object_ptr<FavoritePeersListWidget>(box, session, kind, requestResolveUsername),
+			QMargins());
+		*weakListPtr = listWidget;
+
+		const auto weakController = base::make_weak(controller);
+		const auto weakField = QPointer<Ui::InputField>(field);
+		const auto resolvingInput = std::make_shared<bool>(false);
+
+		const auto addResolvedPeer = [=](not_null<PeerData*> peer) {
+			const auto ctrl = weakController.get();
+			const auto targetKind = peer->isBroadcast()
+				? FavoritePeerKind::Channels
+				: FavoritePeerKind::Chats;
+			const auto targetIsChannels = (targetKind == FavoritePeerKind::Channels);
+			const auto redirected = (targetKind != kind);
+			const auto isGroup = !targetIsChannels && (peer->isChat() || peer->isMegagroup());
+
+			const auto targetEntries = GetFavoriteEntries(targetKind, accountUserId);
+			for (const auto &existing : targetEntries) {
+				if (MatchesFavoriteEntry(peer, existing.identifier)) {
+					if (ctrl) {
+						if (redirected) {
+							const auto msg = targetIsChannels
+								? Tr::Get(
+									QString::fromUtf8("Вы ввели ник канала, но он уже есть в списке \"Любимые каналы\""),
+									u"You entered a channel username, but it is already in \"Favorite Channels\""_q)
+								: (isGroup
+									? Tr::Get(
+										QString::fromUtf8("Вы ввели ник группы, но она уже есть в списке \"Любимые чаты\""),
+										u"You entered a group username, but it is already in \"Favorite Chats\""_q)
+									: Tr::Get(
+										QString::fromUtf8("Вы ввели ник чата, но он уже есть в списке \"Любимые чаты\""),
+										u"You entered a chat username, but it is already in \"Favorite Chats\""_q));
+							ctrl->showToast(msg, crl::time(4500));
+						} else {
+							ctrl->showToast(targetIsChannels
+								? Tr::Get(QString::fromUtf8("Канал уже есть в списке"), u"Channel is already in the list"_q)
+								: Tr::Get(QString::fromUtf8("Чат уже есть в списке"), u"Chat is already in the list"_q));
+						}
+					}
+					if (const auto f = weakField.data()) {
+						f->setText(QString());
+						f->setFocus();
+					}
+					return;
+				}
+			}
+
+			if (int(targetEntries.size()) >= MakuGram::kMaxFavoriteChannels) {
+				if (ctrl) {
+					if (redirected) {
+						const auto msg = targetIsChannels
+							? Tr::Get(
+								QString::fromUtf8("Вы ввели ник канала, но в \"Любимых каналах\" уже достигнут лимит (%1)").arg(MakuGram::kMaxFavoriteChannels),
+								u"You entered a channel username, but \"Favorite Channels\" already reached the limit (%1)"_q.arg(MakuGram::kMaxFavoriteChannels))
+							: (isGroup
+								? Tr::Get(
+									QString::fromUtf8("Вы ввели ник группы, но в \"Любимых чатах\" уже достигнут лимит (%1)").arg(MakuGram::kMaxFavoriteChannels),
+									u"You entered a group username, but \"Favorite Chats\" already reached the limit (%1)"_q.arg(MakuGram::kMaxFavoriteChannels))
+								: Tr::Get(
+									QString::fromUtf8("Вы ввели ник чата, но в \"Любимых чатах\" уже достигнут лимит (%1)").arg(MakuGram::kMaxFavoriteChannels),
+									u"You entered a chat username, but \"Favorite Chats\" already reached the limit (%1)"_q.arg(MakuGram::kMaxFavoriteChannels)));
+						ctrl->showToast(msg, crl::time(4500));
+					} else {
+						ctrl->showToast(targetIsChannels
+							? Tr::Get(
+								QString::fromUtf8("Достигнут лимит: максимум %1 любимых каналов").arg(MakuGram::kMaxFavoriteChannels),
+								u"Limit reached: maximum %1 favorite channels"_q.arg(MakuGram::kMaxFavoriteChannels))
+							: Tr::Get(
+								QString::fromUtf8("Достигнут лимит: максимум %1 любимых чатов").arg(MakuGram::kMaxFavoriteChannels),
+								u"Limit reached: maximum %1 favorite chats"_q.arg(MakuGram::kMaxFavoriteChannels)));
+					}
+				}
+				return;
+			}
+
+			if (!AddFavoriteEntry(targetKind, accountUserId, FavoritePeerStorageKey(peer))) {
+				if (ctrl) {
+					ctrl->showToast(targetIsChannels
+						? Tr::Get(QString::fromUtf8("Канал уже есть в списке"), u"Channel is already in the list"_q)
+						: Tr::Get(QString::fromUtf8("Чат уже есть в списке"), u"Chat is already in the list"_q));
+				}
+				if (const auto f = weakField.data()) {
+					f->setText(QString());
+					f->setFocus();
+				}
+				return;
+			}
+
+			if (const auto f = weakField.data()) {
+				f->setText(QString());
+				f->setFocus();
+			}
+
+			if (redirected && ctrl) {
+				const auto msg = targetIsChannels
+					? Tr::Get(
+						QString::fromUtf8("Вы ввели ник канала, поэтому его добавление было перенаправлено в \"Любимые каналы\""),
+						u"You entered a channel username, so it was redirected to \"Favorite Channels\""_q)
+					: (isGroup
+						? Tr::Get(
+							QString::fromUtf8("Вы ввели ник группы, поэтому её добавление было перенаправлено в \"Любимые чаты\""),
+							u"You entered a group username, so it was redirected to \"Favorite Chats\""_q)
+						: Tr::Get(
+							QString::fromUtf8("Вы ввели ник чата, поэтому его добавление было перенаправлено в \"Любимые чаты\""),
+							u"You entered a chat username, so it was redirected to \"Favorite Chats\""_q));
+				ctrl->showToast(msg, crl::time(4500));
+			}
+		};
+
+		const auto tryAddText = [=] {
+			if (*resolvingInput) {
+				return;
+			}
+			const auto raw = field->getLastText().trimmed();
+			if (raw.isEmpty()) {
+				ShowFavoritePeerPickerBox(controller, kind);
+				return;
+			}
+			const auto normalized = NormalizeUserInputIdentifier(raw);
+			if (normalized.isEmpty()) {
+				field->showError();
+				return;
+			}
+			if (const auto resolvedPeer = ResolveFavoritePeer(session, normalized)) {
+				addResolvedPeer(resolvedPeer);
+				return;
+			}
+			if (normalized.startsWith('@')) {
+				const auto uname = normalized.mid(1).toLower();
+				*resolvingInput = true;
+				session->api().request(MTPcontacts_ResolveUsername(
+					MTP_flags(0),
+					MTP_string(uname),
+					MTP_string(QString())
+				)).done([=](const MTPcontacts_ResolvedPeer &result) {
+					*resolvingInput = false;
+					PeerData *resolved = nullptr;
+					result.match([&](const MTPDcontacts_resolvedPeer &data) {
+						session->data().processUsers(data.vusers());
+						session->data().processChats(data.vchats());
+						resolved = session->data().peerLoaded(peerFromMTP(data.vpeer()));
+					});
+					if (resolved) {
+						addResolvedPeer(resolved);
+					} else {
+						if (const auto f = weakField.data()) {
+							f->showError();
+						}
+						if (const auto ctrl = weakController.get()) {
+							ctrl->showToast(Tr::Get(
+								QString::fromUtf8("Чат или канал не найден"),
+								u"Chat or channel not found"_q));
+						}
+					}
+				}).fail([=] {
+					*resolvingInput = false;
+					if (const auto f = weakField.data()) {
+						f->showError();
+					}
+					if (const auto ctrl = weakController.get()) {
+						ctrl->showToast(Tr::Get(
+							QString::fromUtf8("Чат или канал не найден"),
+							u"Chat or channel not found"_q));
+					}
+				}).send();
+				return;
+			}
+			const auto current = GetFavoriteEntries(kind, accountUserId);
+			if (int(current.size()) >= MakuGram::kMaxFavoriteChannels) {
+				controller->showToast(isChannels
+					? Tr::Get(
+						QString::fromUtf8("Достигнут лимит: максимум %1 любимых каналов").arg(MakuGram::kMaxFavoriteChannels),
+						u"Limit reached: maximum %1 favorite channels"_q.arg(MakuGram::kMaxFavoriteChannels))
+					: Tr::Get(
+						QString::fromUtf8("Достигнут лимит: максимум %1 любимых чатов").arg(MakuGram::kMaxFavoriteChannels),
+						u"Limit reached: maximum %1 favorite chats"_q.arg(MakuGram::kMaxFavoriteChannels)));
+				return;
+			}
+			if (!AddFavoriteEntry(kind, accountUserId, normalized)) {
+				controller->showToast(isChannels
+					? Tr::Get(QString::fromUtf8("Канал уже есть в списке"), u"Channel is already in the list"_q)
+					: Tr::Get(QString::fromUtf8("Чат уже есть в списке"), u"Chat is already in the list"_q));
+				field->setText(QString());
+				return;
+			}
+			field->setText(QString());
+			field->setFocus();
+		};
+
+		addBtn->setClickedCallback(tryAddText);
+		field->submits() | rpl::on_next(tryAddText, field->lifetime());
+
+		FavoriteEntriesChanges(kind) | rpl::on_next([=] {
+			if (const auto w = weakListPtr->data()) {
+				w->reload();
+			}
+		}, box->lifetime());
+
+		session->downloaderTaskFinished() | rpl::on_next([=] {
+			if (const auto w = weakListPtr->data()) {
+				w->update();
+			}
+		}, box->lifetime());
+
+		session->changes().peerUpdates(
+			Data::PeerUpdate::Flag::Name
+				| Data::PeerUpdate::Flag::Photo
+				| Data::PeerUpdate::Flag::Username
+		) | rpl::on_next([=] {
+			if (const auto w = weakListPtr->data()) {
+				w->update();
+			}
+		}, box->lifetime());
+
+		box->addButton(tr::lng_close(), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+void ShowSideMenuBox(not_null<Window::SessionController*> controller) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(kBoxContentWidth);
+		box->setMaxHeight(kBoxMaxHeight);
+		box->setTitle(Tr::Value(
+			QString::fromUtf8("Боковое меню"),
+			u"Side Menu"_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Вынести настройки MakuGram в меню"),
+				u"Add MakuGram Settings to side menu"_q),
+			MakuGram::Settings::instance().showMakuGramInMenu(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setShowMakuGramInMenu(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Обычно функции MakuGram находятся внутри настроек Telegram в самом верху, но их можно вынести в боковое меню отдельным пунктом сразу под кнопкой \"Настройки\"."),
+				u"MakuGram features are normally located at the top of Telegram Settings, but you can add a dedicated \"MakuGram Features\" entry right under \"Settings\" in the side menu."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Вынести настройки прокси в меню"),
+				u"Add Proxy Settings to side menu"_q),
+			MakuGram::Settings::instance().showProxyInMenu(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setShowProxyInMenu(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Настройки прокси будут находиться в самом верху бокового меню сразу под кнопкой \"Мой профиль\". Полезно для России и стран, где Telegram работает нестабильно, чтобы не искать кнопку далеко в настройках."),
+				u"Places Proxy Settings at the very top of the side menu right under \"My Profile\" for quick access in regions where Telegram has connection issues."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Убрать кнопку \"Деньги\""),
+				u"Hide \"Money\" button"_q),
+			MakuGram::Settings::instance().hideWalletButton(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setHideWalletButton(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Убирает кнопку \"Деньги\" из боковой шторки."),
+				u"Hides the \"Money\" button from the side menu."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Убрать новостную ленту"),
+				u"Disable News Feed"_q),
+			MakuGram::Settings::instance().disableNewsFeed(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setDisableNewsFeed(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Убирает раздел \"Новости\" из бокового меню, а также кнопки добавления каналов в новостную ленту."),
+				u"Hides the \"News\" section from the side menu as well as buttons to add channels to the news feed."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Скрыть кнопку \"Создать группу\""),
+				u"Hide \"New Group\" button"_q),
+			MakuGram::Settings::instance().hideCreateGroupButton(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setHideCreateGroupButton(checked);
+			},
+			nullptr,
+			8);
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Скрыть кнопку \"Создать канал\""),
+				u"Hide \"New Channel\" button"_q),
+			MakuGram::Settings::instance().hideCreateChannelButton(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setHideCreateChannelButton(checked);
+			},
+			nullptr,
+			8);
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Скрыть вкладку \"Контакты\""),
+				u"Hide \"Contacts\" tab"_q),
+			MakuGram::Settings::instance().hideContactsButton(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setHideContactsButton(checked);
+			},
+			nullptr,
+			8);
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Скрыть вкладку \"Звонки\""),
+				u"Hide \"Calls\" tab"_q),
+			MakuGram::Settings::instance().hideCallsButton(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setHideCallsButton(checked);
+			},
+			nullptr,
+			8);
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Скрыть кнопку \"Ночной режим\""),
+				u"Hide \"Night Mode\" button"_q),
+			MakuGram::Settings::instance().hideNightModeButton(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setHideNightModeButton(checked);
+			},
+			nullptr,
+			st::boxMediumSkip);
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Вынести любимые каналы в меню"),
+				u"Add favorite channels to side menu"_q),
+			MakuGram::Settings::instance().showFavoriteChannelsInMenu(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setShowFavoriteChannelsInMenu(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Прямо как во ВКонтакте старой эпохи - вы можете добавить свои любимые Telegram-каналы, и они будут отображаться в боковом меню при его открытии (до 10 каналов)."),
+				u"Just like classic VK - add up to 10 of your favorite Telegram channels to display them directly in the side menu when you open it."_q),
+			0);
+
+		const auto favChannelsBtn = box->addRow(
+			object_ptr<Ui::RoundButton>(
+				box,
+				Tr::Value(
+					QString::fromUtf8("Добавить каналы в меню"),
+					u"Add channels to menu"_q),
+				st::defaultBoxButton),
+			style::margins(
+				st::boxRowPadding.left(),
+				9,
+				st::boxRowPadding.right(),
+				st::boxMediumSkip));
+		favChannelsBtn->setClickedCallback([=] {
+			ShowFavoritePeersBox(controller, FavoritePeerKind::Channels);
+		});
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Вынести любимые чаты в меню"),
+				u"Add favorite chats to side menu"_q),
+			MakuGram::Settings::instance().showFavoriteChatsInMenu(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setShowFavoriteChatsInMenu(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Функция работает аналогично добавлению каналов в меню. Вы можете добавить до 10 любимых чатов и групп."),
+				u"Works the same way as adding favorite channels. You can add up to 10 favorite chats and groups."_q),
+			0);
+
+		const auto favChatsBtn = box->addRow(
+			object_ptr<Ui::RoundButton>(
+				box,
+				Tr::Value(
+					QString::fromUtf8("Добавить чаты в меню"),
+					u"Add chats to menu"_q),
+				st::defaultBoxButton),
+			style::margins(
+				st::boxRowPadding.left(),
+				9,
+				st::boxRowPadding.right(),
+				st::boxMediumSkip));
+		favChatsBtn->setClickedCallback([=] {
+			ShowFavoritePeersBox(controller, FavoritePeerKind::Chats);
+		});
+
+		box->addButton(tr::lng_close(), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
 void ShowGhostModeBox(not_null<Window::SessionController*> controller) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setWidth(kBoxContentWidth);
@@ -1681,7 +2932,7 @@ void ShowAboutBox(not_null<Window::SessionController*> controller) {
 		checkUpdateBtn->setFullWidth(buttonWidth);
 		checkUpdateBtn->setFullRadius(true);
 		checkUpdateBtn->setClickedCallback([=] {
-			MakuGram::CheckForUpdates(controller, /*silent=*/false);
+			MakuGram::CheckForUpdates(controller, false);
 		});
 
 		const auto ghBtn = box->addRow(
@@ -1775,7 +3026,7 @@ void BuildMakuGramSection(SectionBuilder &builder) {
 	static bool updateChecked = false;
 	if (!updateChecked) {
 		updateChecked = true;
-		MakuGram::CheckForUpdates(controller, /*silent=*/true);
+		MakuGram::CheckForUpdates(controller, true);
 	}
 
 	builder.addSubsectionTitle(Tr::Value(
@@ -1807,7 +3058,7 @@ void BuildMakuGramSection(SectionBuilder &builder) {
 		.title = Tr::Value(QString::fromUtf8("Профиль и информация"), u"Profile & Info"_q),
 		.icon = { &st::menuIconProfile },
 		.onClick = [=] { ShowProfileBox(controller); },
-		.keywords = { u"id"_q, u"profile"_q, u"stories"_q, u"news"_q, u"feed"_q, u"subscribers"_q, u"профиль"_q, u"айди"_q, u"сторис"_q, u"истории"_q, u"новости"_q, u"лента"_q, u"подписчики"_q },
+		.keywords = { u"id"_q, u"profile"_q, u"stories"_q, u"subscribers"_q, u"профиль"_q, u"айди"_q, u"сторис"_q, u"истории"_q, u"подписчики"_q },
 	});
 
 	builder.addButton({
@@ -1822,6 +3073,13 @@ void BuildMakuGramSection(SectionBuilder &builder) {
 		.icon = { &st::menuIconChangeColors },
 		.onClick = [=] { ShowAppearanceBox(controller); },
 		.keywords = { u"appearance"_q, u"compact"_q, u"reactions"_q, u"вид"_q, u"компактный"_q, u"реакции"_q },
+	});
+
+	builder.addButton({
+		.title = Tr::Value(QString::fromUtf8("Боковое меню"), u"Side Menu"_q),
+		.icon = { &st::menuIconCustomize },
+		.onClick = [=] { ShowSideMenuBox(controller); },
+		.keywords = { u"menu"_q, u"sidebar"_q, u"proxy"_q, u"wallet"_q, u"money"_q, u"news"_q, u"feed"_q, u"contacts"_q, u"calls"_q, u"night"_q, u"channels"_q, u"chats"_q, u"favorites"_q, u"меню"_q, u"шторка"_q, u"прокси"_q, u"деньги"_q, u"новости"_q, u"лента"_q, u"контакты"_q, u"звонки"_q, u"ночной"_q, u"каналы"_q, u"чаты"_q, u"любимые"_q },
 	});
 
 	builder.addButton({

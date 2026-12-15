@@ -142,8 +142,8 @@ QString MapCurrency(QString cur) {
 double ParseAmount(QString numStr, const QString &multStr) {
 	numStr = numStr.trimmed();
 	numStr.remove(' ');
-	numStr.remove(QChar(0x00A0)); // non-breaking space
-	numStr.remove(QChar(0x202F)); // narrow non-breaking space
+	numStr.remove(QChar(0x00A0));
+	numStr.remove(QChar(0x202F));
 
 	const auto dotCount = numStr.count('.');
 	const auto commaCount = numStr.count(',');
@@ -441,7 +441,7 @@ void CurrencyRatesManager::saveCachedRates() {
 
 void CurrencyRatesManager::checkAndUpdateRates() {
 	const auto now = QDateTime::currentSecsSinceEpoch();
-	if (_lastUpdateTime > 0 && (now - _lastUpdateTime) < 43200) { // 12 hours
+	if (_lastUpdateTime > 0 && (now - _lastUpdateTime) < 43200) {
 		return;
 	}
 	if (!_network) {
@@ -559,7 +559,6 @@ TextWithEntities AddCurrencyLinks(TextWithEntities text) {
 
 	std::vector<MatchCandidate> candidates;
 
-	// Suffix matching
 	auto i = SuffixRegex().globalMatch(text.text);
 	while (i.hasNext()) {
 		const auto m = i.next();
@@ -582,7 +581,6 @@ TextWithEntities AddCurrencyLinks(TextWithEntities text) {
 		});
 	}
 
-	// Prefix matching
 	auto j = PrefixRegex().globalMatch(text.text);
 	while (j.hasNext()) {
 		const auto m = j.next();

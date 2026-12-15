@@ -97,7 +97,6 @@ bool ApplyUpdateAndRestart(const QString &newExePath, QString *outError = nullpt
 	const auto modulesDst = cExeDir() + u"modules"_q;
 	const auto updateDir = cWorkingDir() + u"tupdates/makugram"_q;
 
-	// 1. Remove previous .old if exists
 #ifdef Q_OS_WIN
 	SetFileAttributesW(reinterpret_cast<const wchar_t*>(currentExe.utf16()), FILE_ATTRIBUTE_NORMAL);
 	if (QFile::exists(oldExe)) {
@@ -110,7 +109,6 @@ bool ApplyUpdateAndRestart(const QString &newExePath, QString *outError = nullpt
 	}
 #endif
 
-	// 2. Try direct rename (succeeds in portable / writable folders)
 	if (QFile::rename(currentExe, oldExe)) {
 		bool placed = false;
 		if (QFile::rename(newExePath, currentExe)) {
@@ -160,7 +158,6 @@ bool ApplyUpdateAndRestart(const QString &newExePath, QString *outError = nullpt
 	}
 
 #ifdef Q_OS_WIN
-	// 3. Fallback: if running from Program Files without admin rights, elevate via UAC PowerShell
 	const auto psEscape = [](QString s) {
 		return s.replace(u"'"_q, u"''"_q);
 	};
@@ -315,9 +312,7 @@ public:
 
 			const auto assets = obj.value(u"assets"_q).toArray();
 
-			// Match assets specific to current platform
 #if defined(Q_OS_WIN)
-			// 1. Prefer Windows portable .zip (e.g. MakuGram-portable.zip or MakuGram-win-x64.zip)
 			for (const auto &val : assets) {
 				const auto a = val.toObject();
 				const auto aName = a.value(u"name"_q).toString();
@@ -337,7 +332,6 @@ public:
 				}
 			}
 
-			// 2. Fallback: any non-setup, non-other-OS .zip
 			if (info.asset.url.isEmpty()) {
 				for (const auto &val : assets) {
 					const auto a = val.toObject();
@@ -356,7 +350,6 @@ public:
 				}
 			}
 
-			// 3. Fallback: direct MakuGram.exe (NEVER setup or installer!)
 			if (info.asset.url.isEmpty()) {
 				for (const auto &val : assets) {
 					const auto a = val.toObject();
@@ -478,7 +471,6 @@ private:
 					const auto btn = weakActionBtn ? weakActionBtn->data() : nullptr;
 					const auto status = weakStatus.data();
 
-					// If already downloaded and extracted, restart!
 					if (session->readyToRestart) {
 						if (btn) btn->setEnabled(false);
 						if (status) {
@@ -501,7 +493,6 @@ private:
 						return;
 					}
 
-					// Fallback to browser if no direct download asset found
 					if (release.asset.url.isEmpty()) {
 						UrlClickHandler::Open(release.htmlUrl.isEmpty()
 							? u"https://github.com/MarkAdderly/MakuGram/releases/latest"_q
@@ -510,7 +501,6 @@ private:
 						return;
 					}
 
-					// Start in-app download!
 					if (btn) {
 						btn->setEnabled(false);
 						btn->setText(Tr::Value(u"Загрузка..."_q, u"Downloading..."_q));
@@ -623,7 +613,6 @@ private:
 							return;
 						}
 
-						// Unpack if zip archive
 						QString newExePath;
 						if (session->isZip) {
 							if (lbl) {
@@ -696,7 +685,6 @@ private:
 								return;
 							}
 
-							// Search for current executable name, MakuGram.exe, or Telegram.exe
 							QDirIterator it(extractDir, { u"*.exe"_q }, QDir::Files, QDirIterator::Subdirectories);
 							while (it.hasNext()) {
 								const auto found = it.next();
@@ -752,17 +740,11 @@ private:
 
 			*weakActionBtn = actionBtn;
 
-			box->addButton(tr::lng_cancel(), [=] {
+			box->addLeftButton(tr::lng_cancel(), [=] {
 				if (session->reply) {
 					session->reply->abort();
 				}
 				box->closeBox();
-			});
-
-			box->addLeftButton(Tr::Value(u"Открыть в GitHub"_q, u"Open on GitHub"_q), [=] {
-				UrlClickHandler::Open(release.htmlUrl.isEmpty()
-					? u"https://github.com/MarkAdderly/MakuGram/releases/latest"_q
-					: release.htmlUrl);
 			});
 
 			box->lifetime().add([=] {

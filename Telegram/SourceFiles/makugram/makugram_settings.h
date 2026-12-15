@@ -41,6 +41,13 @@ struct HiddenUserEntry {
 	qint64 addedAt = 0;
 };
 
+struct FavoriteChannelEntry {
+	QString identifier;
+	qint64 addedAt = 0;
+};
+
+inline constexpr auto kMaxFavoriteChannels = 10;
+
 [[nodiscard]] QString NormalizeRussianText(const QString &text);
 [[nodiscard]] QString RussianStem(const QString &word);
 [[nodiscard]] std::vector<QString> GenerateWordVariants(const QString &clean);
@@ -159,6 +166,60 @@ public:
 	void setDisableNewsFeed(bool enabled);
 	[[nodiscard]] rpl::producer<bool> disableNewsFeedChanges() const;
 
+	[[nodiscard]] bool showProxyInMenu() const;
+	void setShowProxyInMenu(bool enabled);
+	[[nodiscard]] rpl::producer<bool> showProxyInMenuChanges() const;
+
+	[[nodiscard]] bool showMakuGramInMenu() const;
+	void setShowMakuGramInMenu(bool enabled);
+	[[nodiscard]] rpl::producer<bool> showMakuGramInMenuChanges() const;
+
+	[[nodiscard]] bool showFavoriteChannelsInMenu() const;
+	void setShowFavoriteChannelsInMenu(bool enabled);
+	[[nodiscard]] rpl::producer<bool> showFavoriteChannelsInMenuChanges() const;
+
+	[[nodiscard]] std::vector<FavoriteChannelEntry> favoriteChannelsEntries(uint64 accountUserId) const;
+	bool addFavoriteChannel(uint64 accountUserId, const QString &identifier);
+	void removeFavoriteChannel(uint64 accountUserId, const QString &identifier);
+	void moveFavoriteChannel(uint64 accountUserId, int fromIndex, int toIndex);
+	void setFavoriteChannels(uint64 accountUserId, const QStringList &orderedIdentifiers);
+	[[nodiscard]] rpl::producer<bool> favoriteChannelsChanges() const;
+
+	[[nodiscard]] bool showFavoriteChatsInMenu() const;
+	void setShowFavoriteChatsInMenu(bool enabled);
+	[[nodiscard]] rpl::producer<bool> showFavoriteChatsInMenuChanges() const;
+
+	[[nodiscard]] std::vector<FavoriteChannelEntry> favoriteChatsEntries(uint64 accountUserId) const;
+	bool addFavoriteChat(uint64 accountUserId, const QString &identifier);
+	void removeFavoriteChat(uint64 accountUserId, const QString &identifier);
+	void moveFavoriteChat(uint64 accountUserId, int fromIndex, int toIndex);
+	void setFavoriteChats(uint64 accountUserId, const QStringList &orderedIdentifiers);
+	[[nodiscard]] rpl::producer<bool> favoriteChatsChanges() const;
+
+	[[nodiscard]] bool hideWalletButton() const;
+	void setHideWalletButton(bool enabled);
+	[[nodiscard]] rpl::producer<bool> hideWalletButtonChanges() const;
+
+	[[nodiscard]] bool hideCreateGroupButton() const;
+	void setHideCreateGroupButton(bool enabled);
+	[[nodiscard]] rpl::producer<bool> hideCreateGroupButtonChanges() const;
+
+	[[nodiscard]] bool hideCreateChannelButton() const;
+	void setHideCreateChannelButton(bool enabled);
+	[[nodiscard]] rpl::producer<bool> hideCreateChannelButtonChanges() const;
+
+	[[nodiscard]] bool hideContactsButton() const;
+	void setHideContactsButton(bool enabled);
+	[[nodiscard]] rpl::producer<bool> hideContactsButtonChanges() const;
+
+	[[nodiscard]] bool hideCallsButton() const;
+	void setHideCallsButton(bool enabled);
+	[[nodiscard]] rpl::producer<bool> hideCallsButtonChanges() const;
+
+	[[nodiscard]] bool hideNightModeButton() const;
+	void setHideNightModeButton(bool enabled);
+	[[nodiscard]] rpl::producer<bool> hideNightModeButtonChanges() const;
+
 	[[nodiscard]] bool hidePhoneNumberInSettings() const;
 	void setHidePhoneNumberInSettings(bool enabled);
 	[[nodiscard]] rpl::producer<bool> hidePhoneNumberInSettingsChanges() const;
@@ -275,6 +336,16 @@ private:
 	bool _disableReactionAnimations = false;
 	bool _disableStories = false;
 	bool _disableNewsFeed = false;
+	bool _showProxyInMenu = true;
+	bool _showMakuGramInMenu = false;
+	bool _showFavoriteChannelsInMenu = false;
+	bool _showFavoriteChatsInMenu = false;
+	bool _hideWalletButton = false;
+	bool _hideCreateGroupButton = false;
+	bool _hideCreateChannelButton = false;
+	bool _hideContactsButton = false;
+	bool _hideCallsButton = false;
+	bool _hideNightModeButton = false;
 	bool _hidePhoneNumberInSettings = false;
 	bool _forwardWithoutAuthor = true;
 	bool _showMediaResolution = false;
@@ -323,6 +394,18 @@ private:
 	rpl::event_stream<bool> _disableReactionAnimationsChanges;
 	rpl::event_stream<bool> _disableStoriesChanges;
 	rpl::event_stream<bool> _disableNewsFeedChanges;
+	rpl::event_stream<bool> _showProxyInMenuChanges;
+	rpl::event_stream<bool> _showMakuGramInMenuChanges;
+	rpl::event_stream<bool> _showFavoriteChannelsInMenuChanges;
+	rpl::event_stream<bool> _favoriteChannelsChanges;
+	rpl::event_stream<bool> _showFavoriteChatsInMenuChanges;
+	rpl::event_stream<bool> _favoriteChatsChanges;
+	rpl::event_stream<bool> _hideWalletButtonChanges;
+	rpl::event_stream<bool> _hideCreateGroupButtonChanges;
+	rpl::event_stream<bool> _hideCreateChannelButtonChanges;
+	rpl::event_stream<bool> _hideContactsButtonChanges;
+	rpl::event_stream<bool> _hideCallsButtonChanges;
+	rpl::event_stream<bool> _hideNightModeButtonChanges;
 	rpl::event_stream<bool> _hidePhoneNumberInSettingsChanges;
 	rpl::event_stream<bool> _forwardWithoutAuthorChanges;
 	rpl::event_stream<bool> _showMediaResolutionChanges;

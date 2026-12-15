@@ -226,7 +226,6 @@ TextWithEntities MaskHiddenUserMentions(const TextWithEntities &text) {
 
 	auto result = text;
 
-	// 1. Check existing entities: Mention, MentionName, CustomUrl
 	for (int i = int(result.entities.size()) - 1; i >= 0; --i) {
 		const auto &entity = result.entities[i];
 		bool isHiddenMention = false;
@@ -266,17 +265,29 @@ TextWithEntities MaskHiddenUserMentions(const TextWithEntities &text) {
 			result.text.replace(offset, oldLength, replacement);
 			result.entities[i] = EntityInText(EntityType::Spoiler, offset, newLength);
 
-			for (int j = i + 1; j < int(result.entities.size()); ++j) {
-				result.entities[j] = EntityInText(
-					result.entities[j].type(),
-					result.entities[j].offset() + delta,
-					result.entities[j].length(),
-					result.entities[j].data());
+			for (int j = 0; j < int(result.entities.size()); ++j) {
+				if (j == i) {
+					continue;
+				}
+				const auto &ent = result.entities[j];
+				if (ent.offset() >= offset + oldLength) {
+					result.entities[j] = EntityInText(
+						ent.type(),
+						ent.offset() + delta,
+						ent.length(),
+						ent.data());
+				} else if (ent.offset() <= offset
+						&& (ent.offset() + ent.length()) >= (offset + oldLength)) {
+					result.entities[j] = EntityInText(
+						ent.type(),
+						ent.offset(),
+						std::max(0, ent.length() + delta),
+						ent.data());
+				}
 			}
 		}
 	}
 
-	// 2. Scan text for any un-entitied @username mentions of hidden users
 	for (const auto &entry : hiddenUsers) {
 		auto clean = entry.trimmed();
 		if (clean.startsWith('@')) clean = clean.mid(1);
@@ -314,13 +325,20 @@ TextWithEntities MaskHiddenUserMentions(const TextWithEntities &text) {
 			const auto delta = newLength - oldLength;
 
 			result.text.replace(pos, oldLength, replacement);
-			result.entities.push_back(EntityInText(EntityType::Spoiler, pos, newLength));
 
 			for (auto &e : result.entities) {
-				if (e.offset() > pos) {
+				if (e.offset() >= pos + oldLength) {
 					e = EntityInText(e.type(), e.offset() + delta, e.length(), e.data());
+				} else if (e.offset() <= pos
+						&& (e.offset() + e.length()) >= (pos + oldLength)) {
+					e = EntityInText(
+						e.type(),
+						e.offset(),
+						std::max(0, e.length() + delta),
+						e.data());
 				}
 			}
+			result.entities.push_back(EntityInText(EntityType::Spoiler, pos, newLength));
 
 			searchFrom = pos + newLength;
 		}

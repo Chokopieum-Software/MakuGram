@@ -22,18 +22,14 @@ class SessionController;
 
 namespace MakuGram {
 
-// Adds custom currency entities into text.
 [[nodiscard]] TextWithEntities AddCurrencyLinks(TextWithEntities text);
 
-// Creates click handler for currency entity.
 [[nodiscard]] ClickHandlerPtr CreateCurrencyClickHandler(
 	const QString &data,
 	const QString &text);
 
-// Dialog to configure target currencies for conversion.
 void ShowCurrencyTargetsBox(not_null<Window::SessionController*> controller);
 
-// Rates manager singleton.
 class CurrencyRatesManager final : public QObject {
 public:
 	static CurrencyRatesManager &instance();

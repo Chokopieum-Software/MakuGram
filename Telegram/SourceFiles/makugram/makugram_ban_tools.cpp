@@ -35,16 +35,24 @@ struct BanTarget {
 
 struct BanQueueState : public std::enable_shared_from_this<BanQueueState> {
 	explicit BanQueueState(not_null<Main::Session*> session)
-	: session(session) {
+	: session(base::make_weak(session)) {
+	}
+
+	void finish() {
+		timer.cancel();
+		timer.setCallback(nullptr);
+		if (finishedCallback) {
+			auto cb = std::move(finishedCallback);
+			finishedCallback = nullptr;
+			cb(bannedCount);
+		}
 	}
 
 	void start(std::vector<BanTarget> items, Fn<void(int)> onFinished = nullptr) {
 		targets = std::move(items);
 		finishedCallback = std::move(onFinished);
 		if (targets.empty()) {
-			if (finishedCallback) {
-				finishedCallback(0);
-			}
+			finish();
 			return;
 		}
 		auto self = shared_from_this();
@@ -52,25 +60,21 @@ struct BanQueueState : public std::enable_shared_from_this<BanQueueState> {
 			self->step();
 		});
 		step();
-		if (index < targets.size()) {
+		if (index < targets.size() && session) {
 			timer.callEach(kBanQueueIntervalMs);
 		}
 	}
 
 	void step() {
-		if (index >= targets.size()) {
-			timer.cancel();
-			if (finishedCallback) {
-				auto cb = std::move(finishedCallback);
-				finishedCallback = nullptr;
-				cb(bannedCount);
-			}
+		const auto strongSession = session.get();
+		if (!strongSession || index >= targets.size()) {
+			finish();
 			return;
 		}
 		const auto &target = targets[index++];
 		if (const auto channel = target.contextPeer->asChannel()) {
 			if (channel->canBanMembers()) {
-				session->api().chatParticipants().kick(
+				strongSession->api().chatParticipants().kick(
 					channel,
 					target.participant,
 					target.currentRights);
@@ -78,23 +82,18 @@ struct BanQueueState : public std::enable_shared_from_this<BanQueueState> {
 			}
 		} else if (const auto chat = target.contextPeer->asChat()) {
 			if (chat->canBanMembers() && target.participant->isUser()) {
-				session->api().chatParticipants().kick(
+				strongSession->api().chatParticipants().kick(
 					chat,
 					target.participant);
 				++bannedCount;
 			}
 		}
 		if (index >= targets.size()) {
-			timer.cancel();
-			if (finishedCallback) {
-				auto cb = std::move(finishedCallback);
-				finishedCallback = nullptr;
-				cb(bannedCount);
-			}
+			finish();
 		}
 	}
 
-	const not_null<Main::Session*> session;
+	base::weak_ptr<Main::Session> session;
 	std::vector<BanTarget> targets;
 	std::size_t index = 0;
 	int bannedCount = 0;
