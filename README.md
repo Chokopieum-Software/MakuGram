@@ -1,6 +1,6 @@
-# MakuGram — Telegram Desktop Fork for Windows
+# MakuGram — Telegram Desktop Fork
 
-**MakuGram** — форк официального клиента **Telegram Desktop** (на базе **v7.5.1**) для Windows с расширенными возможностями модерации, приватности, режимом невидимки (Ghost Mode) и скрытием пользователей.
+**MakuGram** — форк официального клиента **Telegram Desktop** (на базе **v7.5.3**) с расширенными возможностями модерации, приватности, режимом невидимки (Ghost Mode) и скрытием пользователей.
 
 ---
 
@@ -42,5 +42,7 @@
 ## Сборка и лицензия
 
 Инструкции по сборке под Windows: [docs/building-win.md](docs/building-win.md)
+
+[Установка и сборка Flatpak для Linux x86_64](docs/building-flatpak.md). Сборка использует тестовый ключ Telegram с ограничениями на вход.
 
 Распространяется под лицензией **GNU General Public License v3.0 с исключением OpenSSL** ([LICENSE](LICENSE)).
