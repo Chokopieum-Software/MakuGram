@@ -1,0 +1,79 @@
+name: MakuGram Flatpak
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [build/flatpak, makugram]
+    paths:
+      - .github/workflows/flatpak.yml
+      - Telegram/build/flatpak/**
+      - Telegram/SourceFiles/**
+      - Telegram/CMakeLists.txt
+      - Telegram/build/version
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flatpak-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/cache/restore@v6
+        id: cache
+        with:
+          path: out/ccache
+          key: flatpak-x86_64-${{ hashFiles('Telegram/build/flatpak/build.sh') }}-${{ github.sha }}
+          restore-keys: |
+            flatpak-x86_64-${{ hashFiles('Telegram/build/flatpak/build.sh') }}-
+      - name: Compile MakuGram with Telegram test credentials
+        run: Telegram/build/flatpak/build.sh
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-primary-key != '' }}
+        with:
+          path: out/ccache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MakuGram-linux-binary
+          path: out/Debug/Telegram
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: MakuGram-linux-binary
+          path: out/Debug
+      - name: Install Flatpak tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder desktop-file-utils xvfb xauth xdotool x11-utils dbus-daemon
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+      - name: Build bundle and checksum
+        run: Telegram/build/flatpak/package.sh
+      - name: Install bundle and check the application window
+        run: |
+          flatpak install --user --noninteractive --bundle out/flatpak/MakuGram-x86_64.flatpak
+          xvfb-run -a dbus-run-session -- Telegram/build/flatpak/smoke-test.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MakuGram-Flatpak-x86_64-test
+          path: out/flatpak/MakuGram-x86_64.flatpak*
+          if-no-files-found: error
+          retention-days: 14
