@@ -20,17 +20,20 @@ modules:
     buildsystem: simple
     build-commands:
       - install -Dm755 MakuGram /app/bin/MakuGram
-      - install -Dm644 MakuGram.desktop /app/share/applications/$FLATPAK_ID.desktop
-      - install -Dm644 MakuGram.service /app/share/dbus-1/services/$FLATPAK_ID.service
-      - install -Dm644 icon512.png /app/share/icons/hicolor/512x512/apps/$FLATPAK_ID.png
-      - install -Dm644 LICENSE /app/share/licenses/$FLATPAK_ID/LICENSE
+      - install -Dm755 TelegramWidgetHelper /app/libexec/TelegramDesktop/TelegramWidgetHelper
+      - install -Dm644 io.github.Chokopieum_Software.MakuGram.desktop /app/share/applications/io.github.Chokopieum_Software.MakuGram.desktop
+      - install -Dm644 io.github.Chokopieum_Software.MakuGram.service /app/share/dbus-1/services/io.github.Chokopieum_Software.MakuGram.service
+      - install -Dm644 icon512.png /app/share/icons/hicolor/512x512/apps/io.github.Chokopieum_Software.MakuGram.png
+      - install -Dm644 LICENSE /app/share/licenses/io.github.Chokopieum_Software.MakuGram/LICENSE
     sources:
       - type: file
         path: MakuGram
       - type: file
-        path: MakuGram.desktop
+        path: TelegramWidgetHelper
       - type: file
-        path: MakuGram.service
+        path: io.github.Chokopieum_Software.MakuGram.desktop
+      - type: file
+        path: io.github.Chokopieum_Software.MakuGram.service
       - type: file
         path: icon512.png
       - type: file

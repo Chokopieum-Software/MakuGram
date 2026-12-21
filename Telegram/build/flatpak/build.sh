@@ -12,6 +12,7 @@ docker run --rm -u "$(id -u):$(id -g)" \
     -e CCACHE_MAXSIZE=3G -e CCACHE_SLOPPINESS=pch_defines,time_macros \
     "$image" env -u CCACHE_DISABLE Telegram/build/docker/centos_env/build.sh \
     -DCMAKE_CONFIGURATION_TYPES=Debug \
+    -DCMAKE_MODULE_PATH=/usr/src/tdesktop/Telegram/build/flatpak \
     "-DCMAKE_C_FLAGS_DEBUG=-O0 -fpch-preprocess" \
     "-DCMAKE_CXX_FLAGS_DEBUG=-O0 -fpch-preprocess" \
     -DDESKTOP_APP_ENABLE_LTO=OFF \
@@ -19,3 +20,4 @@ docker run --rm -u "$(id -u):$(id -g)" \
     -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON \
     -DTDESKTOP_API_TEST=ON
 test -x out/Debug/Telegram
+test -x out/libexec/TelegramDesktop/TelegramWidgetHelper
