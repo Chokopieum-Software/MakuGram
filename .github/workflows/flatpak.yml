@@ -44,7 +44,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: MakuGram-linux-binary
-          path: out/Debug/Telegram
+          path: |
+            out/Debug/Telegram
+            out/libexec/TelegramDesktop/TelegramWidgetHelper
           if-no-files-found: error
           retention-days: 1
 
@@ -59,7 +61,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: MakuGram-linux-binary
-          path: out/Debug
+          path: out
       - name: Install Flatpak tools
         run: |
           sudo apt-get update
