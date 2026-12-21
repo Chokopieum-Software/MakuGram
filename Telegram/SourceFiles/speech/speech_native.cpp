@@ -150,7 +150,16 @@ RecognitionSession::RecognitionSession(
 	std::shared_ptr<const tinyasr_models> models,
 	const QByteArray &codes)
 : _models(std::move(models)) {
-	_session = tinyasr_session_new(
+	// Newer tinyasr adds a trailing low_cpu flag. Keep normal processing.
+	const auto create = [](auto factory, auto... args) {
+		if constexpr (requires { factory(args..., 0); }) {
+			return factory(args..., 0);
+		} else {
+			return factory(args...);
+		}
+	};
+	_session = create(
+		tinyasr_session_new,
 		_models.get(),
 		codes.constData(),
 		nullptr,
