@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=MakuGram
+Comment=Unofficial Telegram client (test build)
+Comment[ru]=Неофициальный клиент Telegram (тестовая сборка)
+Exec=MakuGram -- %U
+Icon=io.github.Chokopieum_Software.MakuGram
+Terminal=false
+StartupWMClass=TelegramDesktop
+Type=Application
+Categories=Chat;Network;InstantMessaging;Qt;
+MimeType=x-scheme-handler/tg;x-scheme-handler/tonsite;x-scheme-handler/ton;
+Keywords=Telegram;tg;chat;messenger;
+DBusActivatable=true
+SingleMainWindow=true
+X-GNOME-UsesNotifications=true

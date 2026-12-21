@@ -1,0 +1,37 @@
+id: io.github.Chokopieum_Software.MakuGram
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+command: MakuGram
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.gnome.Mutter.IdleMonitor
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=com.canonical.AppMenu.Registrar
+  - --unset-env=QT_PLUGIN_PATH
+modules:
+  - name: makugram
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 MakuGram /app/bin/MakuGram
+      - install -Dm644 MakuGram.desktop /app/share/applications/$FLATPAK_ID.desktop
+      - install -Dm644 MakuGram.service /app/share/dbus-1/services/$FLATPAK_ID.service
+      - install -Dm644 icon512.png /app/share/icons/hicolor/512x512/apps/$FLATPAK_ID.png
+      - install -Dm644 LICENSE /app/share/licenses/$FLATPAK_ID/LICENSE
+    sources:
+      - type: file
+        path: MakuGram
+      - type: file
+        path: MakuGram.desktop
+      - type: file
+        path: MakuGram.service
+      - type: file
+        path: icon512.png
+      - type: file
+        path: LICENSE

@@ -6,6 +6,7 @@ a custom Telegram Desktop client fork.
 #include "makugram/makugram_lang.h"
 #include "settings.h"
 #include "core/application.h"
+#include "core/update_checker.h"
 
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/labels.h"
@@ -29,6 +30,7 @@ a custom Telegram Desktop client fork.
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkRequest>
 #include <QtNetwork/QNetworkReply>
+#include <ksandbox.h>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -38,6 +40,9 @@ a custom Telegram Desktop client fork.
 namespace MakuGram {
 
 void CleanOldUpdateFiles() {
+	if (KSandbox::isFlatpak()) {
+		return;
+	}
 	const auto oldExe = cExeDir() + cExeName() + u".old"_q;
 	if (QFile::exists(oldExe)) {
 		QFile::remove(oldExe);
@@ -763,6 +768,12 @@ private:
 
 void CheckForUpdates(Window::SessionController *controller, bool silent) {
 	if (!controller) {
+		return;
+	}
+	if (KSandbox::isFlatpak()) {
+		if (!silent) {
+			Core::UpdateApplication();
+		}
 		return;
 	}
 	UpdateManager::instance().check(base::make_weak(controller), silent);
