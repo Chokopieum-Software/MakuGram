@@ -69,10 +69,14 @@ jobs:
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
       - name: Build bundle and checksum
         run: Telegram/build/flatpak/package.sh
-      - name: Install bundle and check the application window
+      - name: Install bundle and verify both executables
         run: |
           flatpak install --user --noninteractive --bundle out/flatpak/MakuGram-x86_64.flatpak
-          xvfb-run -a dbus-run-session -- Telegram/build/flatpak/smoke-test.sh
+          app_dir=$(flatpak info --user --show-location io.github.Chokopieum_Software.MakuGram)
+          test -x "$app_dir/files/bin/MakuGram"
+          test -x "$app_dir/files/libexec/TelegramDesktop/TelegramWidgetHelper"
+      - name: Check the application window offline
+        run: xvfb-run -a dbus-run-session -- Telegram/build/flatpak/smoke-test.sh
       - uses: actions/upload-artifact@v7
         with:
           name: MakuGram-Flatpak-x86_64-test
