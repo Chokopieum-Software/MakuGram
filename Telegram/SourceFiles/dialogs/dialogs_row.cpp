@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/dialogs_row.h"
 #include "makugram/makugram_settings.h"
+#include "makugram/makugram_secret_folders.h"
+#include "main/main_session.h"
 
 #include "base/unixtime.h"
 #include "data/data_channel.h"
@@ -394,7 +396,15 @@ void BasicRow::paintUserpic(
 
 bool Row::isFullHidden() const {
 	const auto peer = _id.peer();
-	return peer && MakuGram::Settings::instance().isUserFullHidden(peer);
+	if (!peer) {
+		return false;
+	}
+	if (MakuGram::Settings::instance().isUserFullHidden(peer)) {
+		return true;
+	}
+	return MakuGram::SecretFolders::IsPeerHiddenInSecretFolder(
+		peer->session().userId().bare,
+		peer->id.value);
 }
 
 Row::Row(Key key, int index, int top) : _id(key), _top(top), _index(index) {

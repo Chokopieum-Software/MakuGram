@@ -5568,6 +5568,43 @@ TextWithEntities HistoryItem::withLocalEntities(
 	if (MakuGram::Settings::instance().currencyConverter()) {
 		result = MakuGram::AddCurrencyLinks(std::move(result));
 	}
+	if (_media) {
+		if (const auto doc = _media->document()
+			; doc && (doc->isVideoFile() || doc->isAnimation())) {
+			static const auto kCmd = u"/makugram_wallpaper"_q;
+			auto searchFrom = qsizetype(0);
+			auto addedEntity = false;
+			while (true) {
+				const auto idx = result.text.indexOf(kCmd, searchFrom, Qt::CaseInsensitive);
+				if (idx < 0) {
+					break;
+				}
+				const auto end = idx + kCmd.size();
+				const auto validLeft = (idx == 0)
+					|| (!result.text[idx - 1].isLetterOrNumber() && result.text[idx - 1] != '_');
+				const auto validRight = (end == result.text.size())
+					|| (!result.text[end].isLetterOrNumber() && result.text[end] != '_');
+				if (validLeft && validRight) {
+					const auto alreadyCovered = ranges::any_of(result.entities, [&](const EntityInText &e) {
+						return (e.offset() < end) && (e.offset() + e.length() > idx);
+					});
+					if (!alreadyCovered) {
+						result.entities.push_back(EntityInText(
+							EntityType::BotCommand,
+							int(idx),
+							int(kCmd.size())));
+						addedEntity = true;
+					}
+				}
+				searchFrom = end;
+			}
+			if (addedEntity) {
+				ranges::stable_sort(result.entities, [](const EntityInText &a, const EntityInText &b) {
+					return a.offset() < b.offset();
+				});
+			}
+		}
+	}
 	return result;
 }
 

@@ -4,6 +4,13 @@ a custom Telegram Desktop client fork.
 */
 #include "makugram/settings_makugram.h"
 #include "makugram/currency_converter.h"
+#include "makugram/makugram_channel_tools.h"
+#include "makugram/makugram_chat_grid.h"
+#include "makugram/makugram_live_wallpaper.h"
+#include "makugram/makugram_notifications.h"
+#include "makugram/makugram_quote_creator.h"
+#include "makugram/makugram_recent_posts.h"
+#include "makugram/makugram_secret_folders.h"
 #include "makugram/makugram_updater.h"
 #include "makugram/makugram_lang.h"
 #include "boxes/connection_box.h"
@@ -11,8 +18,12 @@ a custom Telegram Desktop client fork.
 #include "makugram/makugram_settings.h"
 #include "apiwrap.h"
 #include "base/event_filter.h"
+#include "core/application.h"
 #include "core/click_handler_types.h"
+#include "core/core_settings.h"
 #include "core/version.h"
+#include <QtCore/QTimer>
+#include "ui/emoji_config.h"
 #include "data/data_changes.h"
 #include "data/data_channel.h"
 #include "data/data_folder.h"
@@ -41,6 +52,7 @@ a custom Telegram Desktop client fork.
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
+#include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
 #include <QtCore/QDateTime>
@@ -48,6 +60,7 @@ a custom Telegram Desktop client fork.
 #include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSet>
+#include <QtGui/QMouseEvent>
 #include <QtGui/QPainterPath>
 
 namespace Settings {
@@ -218,7 +231,9 @@ void ShowSpamFilterBox(not_null<Window::SessionController*> controller) {
 					u"Enter words or patterns (*)..."_q),
 				MakuGram::Settings::instance().spamKeywords()),
 			st::boxRowPadding);
-		field->setFocus();
+		box->setFocusCallback([=] {
+			field->setFocusFast();
+		});
 		field->setMinHeight(130);
 
 		const auto excludeSearch = box->addRow(
@@ -383,7 +398,9 @@ void ShowHiddenUsersManagerBox(
 			Tr::Value(
 				QString::fromUtf8("Введите @username или user_id..."),
 				u"Enter @username or user_id..."_q));
-		field->setFocus();
+		box->setFocusCallback([=] {
+			field->setFocusFast();
+		});
 
 		const auto addBtn = Ui::CreateChild<Ui::RoundButton>(
 			inputRow,
@@ -915,6 +932,19 @@ void ShowMessagesBox(not_null<Window::SessionController*> controller) {
 		AddCheckboxRow(
 			box,
 			Tr::Value(
+				QString::fromUtf8("Поиск сообщений пользователя в чате"),
+				u"Search user messages in chat"_q),
+			MakuGram::Settings::instance().searchUserMessagesInChat(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setSearchUserMessagesInChat(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Добавляет пункт в контекстное меню сообщения для быстрого поиска всех сообщений автора в текущей группе."),
+				u"Adds an item to message context menu to quickly find all messages from this author in current group."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
 				QString::fromUtf8("Кнопка \"Только непрочитанные\" над чатами"),
 				u"\"Unread only\" button above chats"_q),
 			MakuGram::Settings::instance().showUnreadFilterButton(),
@@ -928,6 +958,19 @@ void ShowMessagesBox(not_null<Window::SessionController*> controller) {
 		AddCheckboxRow(
 			box,
 			Tr::Value(
+				QString::fromUtf8("Вынести архив в кнопку над чатами"),
+				u"Move Archive to button above chats"_q),
+			MakuGram::Settings::instance().showArchiveButtonInTopBar(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setShowArchiveButtonInTopBar(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Убирает \"Архив\" из списка чатов и бокового меню, перенося его в компактную кнопку справа от строки поиска над списком чатов."),
+				u"Removes \"Archive\" from the chat list and side menu, moving it into a compact button to the right of the search bar above the chat list."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
 				QString::fromUtf8("Переслать без автора"),
 				u"Forward without author"_q),
 			MakuGram::Settings::instance().forwardWithoutAuthor(),
@@ -937,6 +980,19 @@ void ShowMessagesBox(not_null<Window::SessionController*> controller) {
 			Tr::Value(
 				QString::fromUtf8("Добавляет пункт \"Переслать без автора\" в контекстное меню сообщений."),
 				u"Adds a \"Forward without author\" item to the message context menu."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Ответить лично"),
+				u"Reply privately"_q),
+			MakuGram::Settings::instance().replyPrivatelyEnabled(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setReplyPrivatelyEnabled(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Добавляет в контекстное меню сообщений в группах пункт \"Ответить лично\" сразу под кнопкой \"Ответить\". Отображается только если отправителю можно написать в личные сообщения."),
+				u"Adds a \"Reply privately\" action right under \"Reply\" in group message context menus. Shown only when direct messages are open for that sender."_q));
 
 		AddCheckboxRow(
 			box,
@@ -990,6 +1046,9 @@ void ShowMessagesBox(not_null<Window::SessionController*> controller) {
 				9,
 				st::boxRowPadding.right(),
 				st::boxMediumSkip));
+		spamSetupBtn->setFullWidth(
+			kBoxContentWidth - st::boxRowPadding.left() - st::boxRowPadding.right());
+		spamSetupBtn->setFullRadius(true);
 		spamSetupBtn->setClickedCallback([=] {
 			ShowSpamFilterBox(controller);
 		});
@@ -1020,9 +1079,25 @@ void ShowMessagesBox(not_null<Window::SessionController*> controller) {
 				9,
 				st::boxRowPadding.right(),
 				st::boxMediumSkip));
+		curSetupBtn->setFullWidth(
+			kBoxContentWidth - st::boxRowPadding.left() - st::boxRowPadding.right());
+		curSetupBtn->setFullRadius(true);
 		curSetupBtn->setClickedCallback([=] {
 			MakuGram::ShowCurrencyTargetsBox(controller);
 		});
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Создание картинок из сообщений"),
+				u"Message quote image creator"_q),
+			MakuGram::QuoteCreator::IsEnabled(),
+			[=](bool checked) {
+				MakuGram::QuoteCreator::SetEnabled(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Позволяет создавать красивые квадратные картинки 1:1 из забавных диалогов с друзьями. Добавляет пункт \"Создать картинку\" в меню по троеточию в личных сообщениях и группах (выбор из последних 10 сообщений с настройкой фона)."),
+				u"Lets you create clean 1:1 quote images from fun conversations with friends. Adds \"Create quote image\" to the three-dots menu in private chats and groups (choose from the last 10 messages with custom backgrounds)."_q));
 
 		box->addButton(tr::lng_close(), [=] {
 			box->closeBox();
@@ -1090,6 +1165,39 @@ void ShowPrivacyBox(not_null<Window::SessionController*> controller) {
 				QString::fromUtf8("Скрывает номер телефона в вашем профиле, в шапке настроек и в меню редактирования для защиты от случайной демонстрации."),
 				u"Hides your phone number in profile, settings header, and edit menu to protect against accidental exposure."_q));
 
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Секретные папки в архиве"),
+				u"Secret folders in Archive"_q),
+			MakuGram::SecretFolders::IsEnabled(),
+			[=](bool checked) {
+				MakuGram::SecretFolders::SetEnabled(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Позволяет создавать в архиве локальные папки с паролем и скрывать в них выбранные каналы и чаты. При потере пароля достаточно удалить папку или отключить функцию - все чаты безопасно вернутся на свои места."),
+				u"Lets you create local password-protected folders in Archive to hide chosen channels and chats. If you forget the password, simply delete the folder or disable this option - all chats safely return."_q),
+			0);
+
+		const auto secretFoldersBtn = box->addRow(
+			object_ptr<Ui::RoundButton>(
+				box,
+				Tr::Value(
+					QString::fromUtf8("Управлять папками"),
+					u"Manage folders"_q),
+				st::defaultBoxButton),
+			style::margins(
+				st::boxRowPadding.left(),
+				9,
+				st::boxRowPadding.right(),
+				st::boxMediumSkip));
+		secretFoldersBtn->setFullWidth(
+			kBoxContentWidth - st::boxRowPadding.left() - st::boxRowPadding.right());
+		secretFoldersBtn->setFullRadius(true);
+		secretFoldersBtn->setClickedCallback([=] {
+			MakuGram::SecretFolders::ShowManageFoldersBox(controller);
+		});
+
 		box->addButton(tr::lng_close(), [=] {
 			box->closeBox();
 		});
@@ -1107,15 +1215,15 @@ void ShowModerationBox(not_null<Window::SessionController*> controller) {
 		AddCheckboxRow(
 			box,
 			Tr::Value(
-				QString::fromUtf8("Поиск сообщений пользователя в чате"),
-				u"Search user messages in chat"_q),
-			MakuGram::Settings::instance().searchUserMessagesInChat(),
+				QString::fromUtf8("Вынести логи в отдельную кнопку сверху"),
+				u"Show Recent Actions button in header"_q),
+			MakuGram::Settings::instance().showAdminLogButtonInTopBar(),
 			[=](bool checked) {
-				MakuGram::Settings::instance().setSearchUserMessagesInChat(checked);
+				MakuGram::Settings::instance().setShowAdminLogButtonInTopBar(checked);
 			},
 			Tr::Value(
-				QString::fromUtf8("Добавляет пункт в контекстное меню сообщения для быстрого поиска всех сообщений автора в текущей группе."),
-				u"Adds an item to message context menu to quickly find all messages from this author in current group."_q));
+				QString::fromUtf8("Добавляет кнопку \"Недавние действия\" в верхнюю панель чата слева от троеточия в группах и каналах, где у вас есть права администратора."),
+				u"Adds a \"Recent Actions\" button to the chat top bar to the left of the three-dots menu in groups and channels where you have admin rights."_q));
 
 		AddCheckboxRow(
 			box,
@@ -1186,6 +1294,9 @@ void ShowModerationBox(not_null<Window::SessionController*> controller) {
 				9,
 				st::boxRowPadding.right(),
 				st::boxMediumSkip));
+		newbiePeriodBtn->setFullWidth(
+			kBoxContentWidth - st::boxRowPadding.left() - st::boxRowPadding.right());
+		newbiePeriodBtn->setFullRadius(true);
 		const auto weakNewbieBtn = QPointer<Ui::RoundButton>(newbiePeriodBtn);
 		newbiePeriodBtn->setClickedCallback([=] {
 			ShowNewbiePeriodBox(controller, [=] {
@@ -1248,6 +1359,19 @@ void ShowProfileBox(not_null<Window::SessionController*> controller) {
 				QString::fromUtf8("Автоматически обновляет количество подписчиков открытого канала в шапке и профиле каждые 10 секунд."),
 				u"Automatically refreshes the subscriber count of the open channel in the header and profile every 10 seconds."_q));
 
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Отображать количество пересылок на постах в каналах"),
+				u"Show forward count on channel posts"_q),
+			MakuGram::Settings::instance().showChannelForwards(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setShowChannelForwards(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Отображает счётчик пересылок (репостов) со стрелкой рядом со счётчиком просмотров на постах в каналах."),
+				u"Displays the forward (share) count with an arrow icon next to the views counter on channel posts."_q));
+
 		box->addButton(tr::lng_close(), [=] {
 			box->closeBox();
 		});
@@ -1288,6 +1412,9 @@ void ShowHiddenUsersCategoryBox(not_null<Window::SessionController*> controller)
 				9,
 				st::boxRowPadding.right(),
 				st::boxMediumSkip));
+		hiddenUsersBtn->setFullWidth(
+			kBoxContentWidth - st::boxRowPadding.left() - st::boxRowPadding.right());
+		hiddenUsersBtn->setFullRadius(true);
 		hiddenUsersBtn->setClickedCallback([=] {
 			ShowHiddenUsersBox(controller);
 		});
@@ -1318,6 +1445,9 @@ void ShowHiddenUsersCategoryBox(not_null<Window::SessionController*> controller)
 				9,
 				st::boxRowPadding.right(),
 				st::boxMediumSkip));
+		fullHiddenUsersBtn->setFullWidth(
+			kBoxContentWidth - st::boxRowPadding.left() - st::boxRowPadding.right());
+		fullHiddenUsersBtn->setFullRadius(true);
 		fullHiddenUsersBtn->setClickedCallback([=] {
 			ShowFullHiddenUsersBox(controller);
 		});
@@ -1425,10 +1555,10 @@ void ShowAppearanceBox(not_null<Window::SessionController*> controller) {
 		box->setWidth(kBoxContentWidth);
 		box->setMaxHeight(kBoxMaxHeight);
 		box->setTitle(Tr::Value(
-			QString::fromUtf8("Внешний вид"),
-			u"Appearance"_q));
+			QString::fromUtf8("Внешний вид списка чатов"),
+			u"Chat List Appearance"_q));
 
-		AddCheckboxRow(
+		const auto compactCb = AddCheckboxRow(
 			box,
 			Tr::Value(
 				QString::fromUtf8("Компактный список чатов"),
@@ -1436,23 +1566,255 @@ void ShowAppearanceBox(not_null<Window::SessionController*> controller) {
 			MakuGram::Settings::instance().compactChatList(),
 			[=](bool checked) {
 				MakuGram::Settings::instance().setCompactChatList(checked);
+				if (checked && MakuGram::ChatGrid::IsEnabled()) {
+					MakuGram::ChatGrid::SetEnabled(false);
+				}
 			},
 			Tr::Value(
 				QString::fromUtf8("Скрывает строку предпросмотра последнего сообщения и уменьшает высоту строк чатов, умещая в два раза больше диалогов на экране."),
 				u"Hides last message preview line and reduces chat row height, fitting twice as many chats on screen."_q));
 
+		const auto tileGridCb = AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Показывать чаты в виде плиточной сетки"),
+				u"Show chats as a tile grid"_q),
+			MakuGram::ChatGrid::IsEnabled(),
+			[=](bool checked) {
+				if (checked && MakuGram::Settings::instance().compactChatList()) {
+					MakuGram::Settings::instance().setCompactChatList(false);
+				}
+				MakuGram::ChatGrid::SetEnabled(checked, &controller->session());
+			},
+			Tr::Value(
+				QString::fromUtf8("Отображает список чатов в виде квадратных аватарок-плиток в несколько колонок (от 2 до 6). Количество колонок можно менять в настройках или перетягиванием границы панели чатов."),
+				u"Displays the chat list as square avatar tiles in multiple columns (2 to 6). The column count can be adjusted in settings or by dragging the chat panel edge."_q),
+			0);
+
+		MakuGram::Settings::instance().compactChatListChanges(
+		) | rpl::on_next([=](bool active) {
+			if (compactCb->checked() != active) {
+				compactCb->setChecked(active);
+			}
+		}, compactCb->lifetime());
+
+		MakuGram::ChatGrid::Changes() | rpl::on_next([=] {
+			const auto active = MakuGram::ChatGrid::IsEnabled();
+			if (tileGridCb->checked() != active) {
+				tileGridCb->setChecked(active);
+			}
+		}, tileGridCb->lifetime());
+
+		const auto gridBtnWrap = box->addRow(
+			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+				box,
+				object_ptr<Ui::VerticalLayout>(box)),
+			style::margins(
+				st::boxRowPadding.left(),
+				style::ConvertScale(8),
+				st::boxRowPadding.right(),
+				st::boxMediumSkip))->setDuration(st::slideWrapDuration);
+		const auto gridBtnInner = gridBtnWrap->entity();
+		const auto gridConfigBtn = gridBtnInner->add(
+			object_ptr<Ui::RoundButton>(
+				gridBtnInner,
+				Tr::Value(
+					QString::fromUtf8("Настроить плитку чатов"),
+					u"Configure chat grid"_q),
+				st::defaultBoxButton),
+			style::margins(0, 0, 0, 0));
+		gridConfigBtn->setFullWidth(
+			kBoxContentWidth - st::boxRowPadding.left() - st::boxRowPadding.right());
+		gridConfigBtn->setFullRadius(true);
+		gridConfigBtn->setClickedCallback([=] {
+			MakuGram::ChatGrid::ShowChatGridConfigBox(controller);
+		});
+		gridBtnWrap->toggle(
+			MakuGram::ChatGrid::IsEnabled(),
+			anim::type::instant);
+		MakuGram::ChatGrid::Changes() | rpl::on_next([=] {
+			gridBtnWrap->toggle(
+				MakuGram::ChatGrid::IsEnabled(),
+				anim::type::normal);
+		}, gridBtnWrap->lifetime());
+
 		AddCheckboxRow(
 			box,
 			Tr::Value(
-				QString::fromUtf8("Отключить анимацию реакций и конфетти"),
-				u"Disable reaction animations and confetti"_q),
-			MakuGram::Settings::instance().disableReactionAnimations(),
+				QString::fromUtf8("Отключить уведомления о реакциях"),
+				u"Disable reaction notifications"_q),
+			MakuGram::Settings::instance().disableReactionNotifications(),
 			[=](bool checked) {
-				MakuGram::Settings::instance().setDisableReactionAnimations(checked);
+				MakuGram::Settings::instance().setDisableReactionNotifications(checked);
 			},
 			Tr::Value(
-				QString::fromUtf8("Отключает летающие большие эмодзи, эффекты и конфетти при установке реакций для максимальной плавности."),
-				u"Disables floating emoji effects and confetti when reacting for maximum smoothness."_q));
+				QString::fromUtf8("Отключает иконку сердечка в левом меню чатов, а также счетчик реакций справа снизу в уже открытой переписке."),
+				u"Hides the heart reaction badge in the left chat list and the unread reactions counter at the bottom-right inside open chats."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Вернуть статус \"Печатает...\" у чатов в миниатюре"),
+				u"Restore \"Typing...\" status on chat miniatures"_q),
+			MakuGram::ChatGrid::ShowTypingInMiniatures(),
+			[=](bool checked) {
+				MakuGram::ChatGrid::SetShowTypingInMiniatures(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("В 2020 году в Telegram изменилась механика отображения статуса набора текста, после чего индикатор на миниатюрах чатов в левой панели был убран. Эта функция возвращает анимацию из трех точек на аватарках и статус \"Печатает...\" в списке чатов, соблюдая все правила конфиденциальности Telegram."),
+				u"In 2020 Telegram changed how typing status is displayed and removed the indicator from chat miniatures in the left panel. This option restores the animated three-dot indicator on avatars and the \"Typing...\" status in the chat list while respecting all Telegram privacy rules."_q));
+
+		box->addButton(tr::lng_close(), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+void ShowLiveWallpapersBox(not_null<Window::SessionController*> controller) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(kBoxContentWidth);
+		box->setMaxHeight(kBoxMaxHeight);
+		box->setTitle(Tr::Value(
+			QString::fromUtf8("Живые обои"),
+			u"Live Wallpapers"_q));
+
+		constexpr auto kLiveWallpaperCacheThreshold = 20LL * 1024 * 1024;
+		const auto cacheBytes = MakuGram::Settings::instance().liveWallpapersCacheSizeBytes();
+		const auto showCacheBtn = (cacheBytes > kLiveWallpaperCacheThreshold);
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Включить систему живых обоев"),
+				u"Enable live wallpapers"_q),
+			MakuGram::Settings::instance().liveWallpapersEnabled(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setLiveWallpapersEnabled(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Добавляет в меню переписки по троеточию пункт \"Живые обои\". Вы сможете выбрать MP4 или GIF с компьютера либо из вашей библиотеки GIF в Telegram и настроить кадрирование под окно чата. Использование живых обоев может достаточно сильно увеличить потребление оперативной памяти."),
+				u"Adds a \"Live wallpaper\" option to the chat three-dots menu. Lets you choose an MP4 or GIF from your computer or Telegram GIF library and crop it for the chat window. Using live wallpapers can significantly increase RAM usage."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Не останавливать обои при сворачивании MakuGram"),
+				u"Don't pause wallpapers when MakuGram is minimized"_q),
+			MakuGram::Settings::instance().liveWallpapersKeepPlayingMinimized(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setLiveWallpapersKeepPlayingMinimized(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Обои продолжат воспроизводиться в фоне и не будут ставиться на паузу при сворачивании окна, что убирает задержки и подвисания при возврате в MakuGram."),
+				u"Wallpapers keep playing in the background instead of pausing when minimized, eliminating resume freezes."_q),
+			showCacheBtn ? 0 : st::boxMediumSkip);
+
+		if (showCacheBtn) {
+			const auto cacheMb = int((cacheBytes + (1024 * 1024 - 1)) / (1024 * 1024));
+			const auto clearWrap = box->addRow(
+				object_ptr<Ui::SlideWrap<Ui::RoundButton>>(
+					box,
+					object_ptr<Ui::RoundButton>(
+						box,
+						Tr::Value(
+							QString::fromUtf8("Очистить кэш живых обоев (%1 МБ)").arg(cacheMb),
+							u"Clear live wallpaper cache (%1 MB)"_q.arg(cacheMb)),
+						st::defaultBoxButton)),
+				style::margins(
+					st::boxRowPadding.left(),
+					9,
+					st::boxRowPadding.right(),
+					st::boxMediumSkip));
+			const auto weakClearWrap = QPointer<Ui::SlideWrap<Ui::RoundButton>>(clearWrap);
+			clearWrap->entity()->setFullWidth(
+				kBoxContentWidth - st::boxRowPadding.left() - st::boxRowPadding.right());
+			clearWrap->entity()->setFullRadius(true);
+			clearWrap->entity()->setClickedCallback([=] {
+				const auto totalBytes = MakuGram::Settings::instance().liveWallpapersCacheSizeBytes();
+				const auto unusedBytes = MakuGram::Settings::instance().liveWallpapersUnusedCacheSizeBytes();
+				const auto totalMb = std::max(1, int((totalBytes + (1024 * 1024 - 1)) / (1024 * 1024)));
+				const auto unusedMb = int((unusedBytes + (1024 * 1024 - 1)) / (1024 * 1024));
+
+				controller->show(Box([=](not_null<Ui::GenericBox*> confirmBox) {
+					confirmBox->setTitle(Tr::Value(
+						QString::fromUtf8("Очистка кэша живых обоев"),
+						u"Clear Live Wallpaper Cache"_q));
+
+					auto body = (unusedBytes > 0)
+						? Tr::Value(
+							QString::fromUtf8("Выберите способ очистки кэша живых обоев.\n\nВсего в кэше: %1 МБ (неиспользуемых: %2 МБ).\nВы можете удалить только неиспользуемые файлы, оставив текущие обои в чатах, либо удалить все обои и сбросить их во всех чатах.").arg(totalMb).arg(unusedMb),
+							u"Choose how to clear the live wallpaper cache.\n\nTotal cache: %1 MB (unused: %2 MB).\nYou can delete only unused files while keeping active chat wallpapers, or delete all wallpapers and reset them in all chats."_q.arg(totalMb).arg(unusedMb))
+						: Tr::Value(
+							QString::fromUtf8("Выберите способ очистки кэша живых обоев.\n\nВсего в кэше: %1 МБ (все файлы сейчас используются в чатах).\nВы можете удалить все обои и сбросить их во всех чатах.").arg(totalMb),
+							u"Choose how to clear the live wallpaper cache.\n\nTotal cache: %1 MB (all files are currently used in chats).\nYou can delete all wallpapers and reset them in all chats."_q.arg(totalMb));
+
+					confirmBox->addRow(
+						object_ptr<Ui::FlatLabel>(
+							confirmBox,
+							std::move(body),
+							st::boxLabel),
+						st::boxRowPadding,
+						style::al_justify);
+
+					const auto cancelBtn = confirmBox->addLeftButton(tr::lng_cancel(), [=] {
+						confirmBox->closeBox();
+					});
+
+					const auto allBtn = confirmBox->addButton(
+						Tr::Value(QString::fromUtf8("Все"), u"All"_q),
+						[=] {
+							MakuGram::Settings::instance().clearAllLiveWallpapers();
+							if (const auto w = weakClearWrap.data()) {
+								w->toggle(false, anim::type::normal);
+							}
+							confirmBox->closeBox();
+							controller->showToast(Tr::Get(
+								QString::fromUtf8("Весь кэш живых обоев очищен"),
+								u"All live wallpaper cache cleared"_q));
+						},
+						st::attentionBoxButton);
+
+					const auto unusedBtn = confirmBox->addButton(
+						Tr::Value(QString::fromUtf8("Только неиспользуемые"), u"Unused only"_q),
+						[=] {
+							if (MakuGram::Settings::instance().liveWallpapersUnusedCacheSizeBytes() <= 0) {
+								confirmBox->closeBox();
+								controller->showToast(Tr::Get(
+									QString::fromUtf8("Неиспользуемых файлов в кэше нет"),
+									u"No unused files in cache"_q));
+								return;
+							}
+							const auto freed = MakuGram::Settings::instance().clearUnusedLiveWallpapers();
+							const auto remaining = MakuGram::Settings::instance().liveWallpapersCacheSizeBytes();
+							if (const auto w = weakClearWrap.data()) {
+								if (remaining <= kLiveWallpaperCacheThreshold) {
+									w->toggle(false, anim::type::normal);
+								}
+							}
+							confirmBox->closeBox();
+							const auto freedMb = int((freed + (1024 * 1024 - 1)) / (1024 * 1024));
+							controller->showToast(freedMb > 0
+								? Tr::Get(
+									QString::fromUtf8("Очищено %1 МБ неиспользуемого кэша живых обоев").arg(freedMb),
+									u"Cleared %1 MB of unused live wallpaper cache"_q.arg(freedMb))
+								: Tr::Get(
+									QString::fromUtf8("Неиспользуемый кэш живых обоев очищен"),
+									u"Unused live wallpaper cache cleared"_q));
+						});
+
+					const auto pad = st::defaultBox.buttonPadding;
+					const auto buttonsMinWidth = pad.right()
+						+ (cancelBtn ? cancelBtn->width() : 0)
+						+ pad.left()
+						+ (unusedBtn ? unusedBtn->width() : 0)
+						+ pad.left()
+						+ (allBtn ? allBtn->width() : 0)
+						+ pad.right()
+						+ style::ConvertScale(32);
+					confirmBox->setWidth(std::max(style::ConvertScale(460), buttonsMinWidth));
+				}));
+			});
+		}
 
 		box->addButton(tr::lng_close(), [=] {
 			box->closeBox();
@@ -1666,7 +2028,9 @@ void ShowFavoritePeerPickerBox(
 				4,
 				st::boxRowPadding.right(),
 				st::boxMediumSkip));
-		searchField->setFocus();
+		box->setFocusCallback([=] {
+			searchField->setFocusFast();
+		});
 
 		const auto countLabel = box->addRow(
 			object_ptr<Ui::FlatLabel>(
@@ -2238,7 +2602,9 @@ void ShowFavoritePeersBox(
 			Tr::Value(
 				QString::fromUtf8("Введите @ник или нажмите +"),
 				u"Enter @username or click +"_q));
-		field->setFocus();
+		box->setFocusCallback([=] {
+			field->setFocusFast();
+		});
 
 		const auto addBtn = Ui::CreateChild<Ui::RoundButton>(
 			inputRow,
@@ -2569,15 +2935,41 @@ void ShowSideMenuBox(not_null<Window::SessionController*> controller) {
 		AddCheckboxRow(
 			box,
 			Tr::Value(
-				QString::fromUtf8("Убрать кнопку \"Деньги\""),
-				u"Hide \"Money\" button"_q),
-			MakuGram::Settings::instance().hideWalletButton(),
+				QString::fromUtf8("Быстрая смена аккаунта"),
+				u"Quick account switch"_q),
+			MakuGram::Settings::instance().quickAccountSwitch(),
 			[=](bool checked) {
-				MakuGram::Settings::instance().setHideWalletButton(checked);
+				MakuGram::Settings::instance().setQuickAccountSwitch(checked);
 			},
 			Tr::Value(
-				QString::fromUtf8("Убирает кнопку \"Деньги\" из боковой шторки."),
-				u"Hides the \"Money\" button from the side menu."_q));
+				QString::fromUtf8("Позволяет мгновенно переключаться между двумя последними активными аккаунтами по нажатию правой кнопки мыши на кнопку раскрытия бокового меню."),
+				u"Lets you instantly toggle between your last two active accounts by right-clicking the side menu toggle button."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Скрыть кнопку \"Мой профиль\""),
+				u"Hide \"My Profile\" button"_q),
+			MakuGram::Settings::instance().hideMyProfileButton(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setHideMyProfileButton(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Скрывает кнопку \"Мой профиль\" из бокового меню. Изменить аватарку, имя, юзернейм и другие данные аккаунта по-прежнему можно в разделе \"Настройки\"."),
+				u"Hides the \"My Profile\" button from the side menu. You can still edit your profile photo, name, username, and other account details in \"Settings\"."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Убрать кнопку \"Добавить аккаунт\""),
+				u"Hide \"Add Account\" button"_q),
+			MakuGram::Settings::instance().hideAddAccountButton(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setHideAddAccountButton(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Скрывает кнопку \"Добавить аккаунт\" под списком аккаунтов в боковом меню. Вы сможете добавить новый аккаунт, нажав на \"Добавить аккаунт\" под своим именем и аватаркой - этот текст появится на месте кнопки смены эмодзи-статуса и рекламы Telegram Premium."),
+				u"Hides the \"Add Account\" button below the accounts list in the side menu. You can still add a new account by clicking \"Add Account\" under your name and avatar, replacing the emoji status / Telegram Premium link."_q));
 
 		AddCheckboxRow(
 			box,
@@ -2595,11 +2987,11 @@ void ShowSideMenuBox(not_null<Window::SessionController*> controller) {
 		AddCheckboxRow(
 			box,
 			Tr::Value(
-				QString::fromUtf8("Скрыть кнопку \"Создать группу\""),
-				u"Hide \"New Group\" button"_q),
-			MakuGram::Settings::instance().hideCreateGroupButton(),
+				QString::fromUtf8("Убрать кнопку \"Деньги\""),
+				u"Hide \"Money\" button"_q),
+			MakuGram::Settings::instance().hideWalletButton(),
 			[=](bool checked) {
-				MakuGram::Settings::instance().setHideCreateGroupButton(checked);
+				MakuGram::Settings::instance().setHideWalletButton(checked);
 			},
 			nullptr,
 			8);
@@ -2650,7 +3042,291 @@ void ShowSideMenuBox(not_null<Window::SessionController*> controller) {
 				MakuGram::Settings::instance().setHideNightModeButton(checked);
 			},
 			nullptr,
+			8);
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Скрыть кнопку \"Создать группу\""),
+				u"Hide \"New Group\" button"_q),
+			MakuGram::Settings::instance().hideCreateGroupButton(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setHideCreateGroupButton(checked);
+			},
+			nullptr,
+			8);
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Скрыть кнопку \"Избранные\""),
+				u"Hide \"Saved Messages\" button"_q),
+			MakuGram::ChatGrid::HideSavedMessagesButton(),
+			[=](bool checked) {
+				MakuGram::ChatGrid::SetHideSavedMessagesButton(checked);
+			},
+			nullptr,
 			st::boxMediumSkip);
+
+		box->addButton(tr::lng_close(), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+void ShowContextMenuBox(not_null<Window::SessionController*> controller) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(kBoxContentWidth);
+		box->setMaxHeight(kBoxMaxHeight);
+		box->setTitle(Tr::Value(
+			QString::fromUtf8("Контекстное меню"),
+			u"Context Menu"_q));
+
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				Tr::Value(
+					QString::fromUtf8("Вы можете скрыть редко используемые пункты, чтобы сделать контекстное меню компактнее и аккуратнее. Например, чтобы ответить на сообщение, достаточно дважды кликнуть по нему левой кнопкой мыши, чтобы выделить - потянуть сообщение сбоку, а для пересылки - выделить его и нажать \"Переслать\" сверху.\n\nЧтобы в любой момент открыть полное стандартное меню со всеми пунктами, удерживайте клавишу Shift при нажатии правой кнопкой мыши."),
+					u"Hide rarely used items to keep context menus compact and clean. For example, you can double-click a message to reply, drag from the side of a message to select it, or select messages and click Forward at the top.\n\nHold Shift while right-clicking at any time to open the full standard context menu with all items."_q),
+				st::boxDividerLabel),
+			style::margins(
+				st::boxRowPadding.left(),
+				0,
+				st::boxRowPadding.right(),
+				style::ConvertScale(10)));
+
+		const auto addSectionHeader = [&](const QString &ru, const QString &en, int topSkip) {
+			box->addRow(
+				object_ptr<Ui::FlatLabel>(
+					box,
+					Tr::Value(ru, en),
+					st::defaultSubsectionTitle),
+				style::margins(
+					st::boxRowPadding.left(),
+					topSkip,
+					st::boxRowPadding.right(),
+					style::ConvertScale(6)));
+		};
+
+		const auto addFlagCheckbox = [&](
+				MakuGram::Settings::ContextMenuFlag flag,
+				const QString &ru,
+				const QString &en,
+				Fn<void()> onToggled = nullptr) {
+			const auto cb = box->addRow(
+				object_ptr<Ui::Checkbox>(
+					box,
+					Tr::Get(ru, en),
+					MakuGram::Settings::instance().contextMenuHidden(flag),
+					st::defaultBoxCheckbox),
+				style::margins(
+					st::boxRowPadding.left(),
+					0,
+					st::boxRowPadding.right(),
+					style::ConvertScale(8)));
+			cb->checkedChanges() | rpl::on_next([=](bool checked) {
+				MakuGram::Settings::instance().setContextMenuHidden(flag, checked);
+				if (onToggled) {
+					onToggled();
+				}
+			}, cb->lifetime());
+		};
+
+		using F = MakuGram::Settings::ContextMenuFlag;
+
+		addSectionHeader(QString::fromUtf8("По сообщениям"), u"Messages"_q, style::ConvertScale(4));
+		addFlagCheckbox(F::MsgReply, QString::fromUtf8("Ответить"), u"Reply"_q);
+		addFlagCheckbox(F::MsgPin, QString::fromUtf8("Закрепить"), u"Pin"_q);
+		addFlagCheckbox(F::MsgForward, QString::fromUtf8("Переслать"), u"Forward"_q);
+		addFlagCheckbox(F::MsgCopyLink, QString::fromUtf8("Копировать ссылку на сообщение"), u"Copy message link"_q);
+		addFlagCheckbox(F::MsgReport, QString::fromUtf8("Пожаловаться"), u"Report"_q);
+		addFlagCheckbox(F::MsgSelect, QString::fromUtf8("Выделить"), u"Select"_q);
+
+		addSectionHeader(QString::fromUtf8("В контекстном меню слева"), u"Chat list context menu"_q, style::ConvertScale(10));
+		addFlagCheckbox(F::LeftNewWindow, QString::fromUtf8("Открыть в отдельном окне"), u"Open in new window"_q);
+		addFlagCheckbox(F::LeftMarkRead, QString::fromUtf8("Пометить как прочитанное"), u"Mark as read"_q);
+		addFlagCheckbox(F::LeftAddToFolder, QString::fromUtf8("Добавить в папку"), u"Add to folder"_q);
+		addFlagCheckbox(F::LeftBlock, QString::fromUtf8("Заблокировать"), u"Block user"_q);
+		addFlagCheckbox(F::LeftClearHistory, QString::fromUtf8("Очистить историю"), u"Clear history"_q);
+
+		addSectionHeader(QString::fromUtf8("У каналов и чатов на троеточие сверху"), u"Top three-dots menu in channels & chats"_q, style::ConvertScale(10));
+		addFlagCheckbox(F::TopStoriesArchive, QString::fromUtf8("Архив историй"), u"Stories archive"_q);
+		addFlagCheckbox(F::TopBoost, QString::fromUtf8("Проголосовать"), u"Boost"_q);
+		addFlagCheckbox(F::TopCreateTodo, QString::fromUtf8("Создать список"), u"Create checklist"_q);
+		addFlagCheckbox(F::TopClearHistory, QString::fromUtf8("Очистить историю"), u"Clear history"_q);
+		addFlagCheckbox(F::TopExportHistory, QString::fromUtf8("Экспорт истории чата"), u"Export chat history"_q);
+		addFlagCheckbox(F::TopDirectMessages, QString::fromUtf8("Сообщение каналу"), u"Direct messages"_q);
+		addFlagCheckbox(F::TopReport, QString::fromUtf8("Пожаловаться"), u"Report"_q);
+
+		addSectionHeader(QString::fromUtf8("Работа с текстом"), u"Text editing"_q, style::ConvertScale(10));
+		const auto promoteWrapHolder = std::make_shared<QPointer<Ui::SlideWrap<Ui::VerticalLayout>>>();
+		const auto updatePromoteVisibility = [=] {
+			if (const auto w = promoteWrapHolder->data()) {
+				w->toggle(
+					MakuGram::Settings::instance().hiddenTextActionsCount() >= 4,
+					anim::type::normal);
+			}
+		};
+		addFlagCheckbox(F::TextUndo, QString::fromUtf8("Отменить"), u"Undo"_q, updatePromoteVisibility);
+		addFlagCheckbox(F::TextRedo, QString::fromUtf8("Повторить"), u"Redo"_q, updatePromoteVisibility);
+		addFlagCheckbox(F::TextCut, QString::fromUtf8("Вырезать"), u"Cut"_q, updatePromoteVisibility);
+		addFlagCheckbox(F::TextCopy, QString::fromUtf8("Копировать"), u"Copy"_q, updatePromoteVisibility);
+		addFlagCheckbox(F::TextPaste, QString::fromUtf8("Вставить"), u"Paste"_q, updatePromoteVisibility);
+		addFlagCheckbox(F::TextDelete, QString::fromUtf8("Удалить"), u"Delete"_q, updatePromoteVisibility);
+		addFlagCheckbox(F::TextSelectAll, QString::fromUtf8("Выбрать всё"), u"Select all"_q, updatePromoteVisibility);
+
+		const auto promoteWrap = box->addRow(
+			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+				box,
+				object_ptr<Ui::VerticalLayout>(box)),
+			style::margins(0, style::ConvertScale(4), 0, 0))->setDuration(st::slideWrapDuration);
+		*promoteWrapHolder = promoteWrap;
+		const auto promoteInner = promoteWrap->entity();
+		const auto promoteCb = promoteInner->add(
+			object_ptr<Ui::Checkbox>(
+				promoteInner,
+				Tr::Value(
+					QString::fromUtf8("Перенести контекстное меню форматирования в основное"),
+					u"Move Formatting menu into main context menu"_q),
+				MakuGram::Settings::instance().promoteFormattingMenu(),
+				st::defaultBoxCheckbox),
+			style::margins(
+				st::boxRowPadding.left(),
+				style::ConvertScale(2),
+				st::boxRowPadding.right(),
+				style::ConvertScale(4)),
+			style::al_justify);
+		promoteCb->setCursor(style::cur_pointer);
+		promoteCb->setAllowTextLines(0);
+		promoteCb->setCheckAlignment(style::al_topleft);
+		promoteCb->checkedChanges() | rpl::on_next([=](bool checked) {
+			MakuGram::Settings::instance().setPromoteFormattingMenu(checked);
+		}, promoteCb->lifetime());
+		promoteInner->add(
+			object_ptr<Ui::FlatLabel>(
+				promoteInner,
+				Tr::Value(
+					QString::fromUtf8("Выносит пункты форматирования (Жирный, Курсив, Подчёркнутый и др.) прямо в верх контекстного меню текста с разделителем вместо подменю."),
+					u"Moves formatting options (Bold, Italic, Underline, etc.) to the top of the text context menu with a separator instead of a submenu."_q),
+				st::boxDividerLabel),
+			style::margins(
+				st::boxRowPadding.left() + CheckboxTextSkip(),
+				0,
+				st::boxRowPadding.right(),
+				style::ConvertScale(10)));
+		promoteWrap->toggle(
+			MakuGram::Settings::instance().hiddenTextActionsCount() >= 4,
+			anim::type::instant);
+
+		addSectionHeader(QString::fromUtf8("Форматирование текста"), u"Text formatting"_q, style::ConvertScale(10));
+		addFlagCheckbox(F::FmtBold, QString::fromUtf8("Жирный"), u"Bold"_q);
+		addFlagCheckbox(F::FmtItalic, QString::fromUtf8("Курсив"), u"Italic"_q);
+		addFlagCheckbox(F::FmtUnderline, QString::fromUtf8("Подчёркнутый"), u"Underline"_q);
+		addFlagCheckbox(F::FmtStrikeOut, QString::fromUtf8("Зачёркнутый"), u"Strikethrough"_q);
+		addFlagCheckbox(F::FmtBlockquote, QString::fromUtf8("Цитата"), u"Quote"_q);
+		addFlagCheckbox(F::FmtMonospace, QString::fromUtf8("Моноширинный"), u"Monospace"_q);
+		addFlagCheckbox(F::FmtSpoiler, QString::fromUtf8("Скрытый"), u"Spoiler"_q);
+		addFlagCheckbox(F::FmtCreateLink, QString::fromUtf8("Добавить ссылку"), u"Create link"_q);
+		addFlagCheckbox(F::FmtDate, QString::fromUtf8("Дата"), u"Date"_q);
+		addFlagCheckbox(F::FmtClear, QString::fromUtf8("Без форматирования"), u"Clear formatting"_q);
+
+		box->addButton(tr::lng_close(), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+void ShowRecentReadPostsSettingsBox(not_null<Window::SessionController*> controller) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(kBoxContentWidth);
+		box->setMaxHeight(kBoxMaxHeight);
+		box->setTitle(Tr::Value(
+			QString::fromUtf8("Недавно прочитанные посты"),
+			u"Recently Read Posts"_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Включить недавно прочитанные посты"),
+				u"Enable recently read posts"_q),
+			MakuGram::Settings::instance().recentReadPostsEnabled(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setRecentReadPostsEnabled(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Добавляет пункт \"Недавно прочитанные\" в боковое меню сразу над \"Избранное\". Открывает отдельную ленту недавно прочитанных постов из каналов с аватарками авторов и мгновенным переходом к публикации по клику.\n\nИстория хранится только локально в AppData (MakuGram\\recent_read_posts.json) и никуда не передаётся. По истечении выбранного срока старые записи автоматически удаляются, а файл обновляется заново."),
+				u"Adds a \"Recently Read\" entry to the side menu right above \"Saved Messages\". Opens a dedicated feed of recently read channel posts with channel avatars and one-click jump to any post.\n\nHistory is stored locally only in AppData (MakuGram\\recent_read_posts.json) and is never sent anywhere. Expired entries are automatically removed after the selected retention period and the file is updated automatically."_q));
+
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				Tr::Value(
+					QString::fromUtf8("Сохранять недавно прочитанные посты"),
+					u"Keep recently read posts for"_q),
+				st::defaultSubsectionTitle),
+			style::margins(
+				st::boxRowPadding.left(),
+				style::ConvertScale(6),
+				st::boxRowPadding.right(),
+				style::ConvertScale(8)));
+
+		const auto group = std::make_shared<Ui::RadiobuttonGroup>(
+			MakuGram::Settings::instance().recentReadPostsRetentionHours());
+		box->addRow(
+			object_ptr<Ui::Radiobutton>(
+				box,
+				group,
+				168,
+				Tr::Get(QString::fromUtf8("Неделю"), u"1 week"_q),
+				st::defaultBoxCheckbox),
+			style::margins(
+				st::boxRowPadding.left(),
+				0,
+				st::boxRowPadding.right(),
+				style::ConvertScale(8)));
+		box->addRow(
+			object_ptr<Ui::Radiobutton>(
+				box,
+				group,
+				72,
+				Tr::Get(QString::fromUtf8("3 дня"), u"3 days"_q),
+				st::defaultBoxCheckbox),
+			style::margins(
+				st::boxRowPadding.left(),
+				0,
+				st::boxRowPadding.right(),
+				style::ConvertScale(8)));
+		box->addRow(
+			object_ptr<Ui::Radiobutton>(
+				box,
+				group,
+				24,
+				Tr::Get(QString::fromUtf8("24 часа"), u"24 hours"_q),
+				st::defaultBoxCheckbox),
+			style::margins(
+				st::boxRowPadding.left(),
+				0,
+				st::boxRowPadding.right(),
+				style::ConvertScale(14)));
+
+		group->setChangedCallback([](int hours) {
+			MakuGram::Settings::instance().setRecentReadPostsRetentionHours(hours);
+			MakuGram::RecentPosts::PruneExpiredForAllAccounts();
+		});
+
+		box->addButton(tr::lng_close(), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+void ShowFavoritePeersCategoryBox(not_null<Window::SessionController*> controller) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(kBoxContentWidth);
+		box->setMaxHeight(kBoxMaxHeight);
+		box->setTitle(Tr::Value(
+			QString::fromUtf8("Любимые каналы и чаты"),
+			u"Favorite Channels & Chats"_q));
 
 		AddCheckboxRow(
 			box,
@@ -2678,6 +3354,9 @@ void ShowSideMenuBox(not_null<Window::SessionController*> controller) {
 				9,
 				st::boxRowPadding.right(),
 				st::boxMediumSkip));
+		favChannelsBtn->setFullWidth(
+			kBoxContentWidth - st::boxRowPadding.left() - st::boxRowPadding.right());
+		favChannelsBtn->setFullRadius(true);
 		favChannelsBtn->setClickedCallback([=] {
 			ShowFavoritePeersBox(controller, FavoritePeerKind::Channels);
 		});
@@ -2708,6 +3387,9 @@ void ShowSideMenuBox(not_null<Window::SessionController*> controller) {
 				9,
 				st::boxRowPadding.right(),
 				st::boxMediumSkip));
+		favChatsBtn->setFullWidth(
+			kBoxContentWidth - st::boxRowPadding.left() - st::boxRowPadding.right());
+		favChatsBtn->setFullRadius(true);
 		favChatsBtn->setClickedCallback([=] {
 			ShowFavoritePeersBox(controller, FavoritePeerKind::Chats);
 		});
@@ -2798,22 +3480,6 @@ void ShowGhostModeBox(not_null<Window::SessionController*> controller) {
 				QString::fromUtf8("Собеседники всегда видят статус \"был(а) недавно\", даже когда окно активно или вы отправляете сообщения."),
 				u"Others always see \"last seen recently\", even while the window is active or when sending messages."_q));
 
-		*cbRead = AddCheckboxRow(
-			box,
-			Tr::Value(
-				QString::fromUtf8("Не отмечать сообщения прочитанными"),
-				u"Don't mark messages as read"_q),
-			MakuGram::Settings::instance().ghostMarkRead(),
-			[=](bool) {
-				if (*syncing) {
-					return;
-				}
-				syncSubOptions();
-			},
-			Tr::Value(
-				QString::fromUtf8("Входящие сообщения, голосовые и видеокружки остаются непрочитанными и непрослушанными на сервере."),
-				u"Incoming messages, voice messages, and video notes remain unread and unplayed on the server."_q));
-
 		*cbTyping = AddCheckboxRow(
 			box,
 			Tr::Value(
@@ -2846,6 +3512,123 @@ void ShowGhostModeBox(not_null<Window::SessionController*> controller) {
 				QString::fromUtf8("Просмотр историй пользователей и каналов без отметки о просмотре и без попадания в список зрителей."),
 				u"View user and channel stories without sending read receipts or appearing in the viewer list."_q));
 
+		*cbRead = AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Не отмечать сообщения прочитанными"),
+				u"Don't mark messages as read"_q),
+			MakuGram::Settings::instance().ghostMarkRead(),
+			[=](bool) {
+				if (*syncing) {
+					return;
+				}
+				syncSubOptions();
+			},
+			Tr::Value(
+				QString::fromUtf8("Входящие сообщения, голосовые и видеокружки остаются непрочитанными и непрослушанными на сервере."),
+				u"Incoming messages, voice messages, and video notes remain unread and unplayed on the server."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Вынести переключатель режима невидимки в боковое меню"),
+				u"Add Ghost Mode toggle to side menu"_q),
+			MakuGram::Settings::instance().showGhostModeInMenu(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setShowGhostModeInMenu(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Добавляет переключатель \"Режим невидимки\" в отдельную секцию бокового меню над основным списком. Включает и отключает все функции режима невидимки сразу и синхронизируется с настройками."),
+				u"Adds a \"Ghost Mode\" toggle to a dedicated section above the main side menu list. Toggles all Ghost Mode options at once and stays synced with settings."_q));
+
+		box->addButton(tr::lng_close(), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+void ShowNotificationsBox(not_null<Window::SessionController*> controller) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(kBoxContentWidth);
+		box->setMaxHeight(kBoxMaxHeight);
+		box->setTitle(Tr::Value(
+			QString::fromUtf8("Уведомления"),
+			u"Notifications"_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Кнопка \"Заглушить все уведомления на 30 минут\" на уведомлении"),
+				u"\"Mute all notifications for 30 minutes\" button on notification"_q),
+			MakuGram::Notifications::Mute30mButtonEnabled(),
+			[=](bool checked) {
+				MakuGram::Notifications::SetMute30mButtonEnabled(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Добавляет иконку колокольчика слева от кнопки \"Ответить\" во всплывающем уведомлении Telegram. По нажатию глобально отключает все уведомления Telegram на 30 минут, после чего автоматически включает их обратно."),
+				u"Adds a bell icon to the left of the \"Reply\" button on Telegram popup notifications. Clicking it globally mutes all Telegram notifications for 30 minutes and automatically restores them afterwards."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Кнопка \"Копировать в буфер обмена\" на уведомлении"),
+				u"\"Copy to clipboard\" button on notification"_q),
+			MakuGram::Notifications::CopyButtonEnabled(),
+			[=](bool checked) {
+				MakuGram::Notifications::SetCopyButtonEnabled(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Добавляет иконку копирования справа от кнопки \"Ответить\" во всплывающем уведомлении Telegram, чтобы сразу скопировать текст сообщения в буфер обмена в один клик."),
+				u"Adds a copy icon to the right of the \"Reply\" button on Telegram popup notifications to copy the message text to clipboard in one click."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Скрыть кнопку \"Ответить\""),
+				u"Hide \"Reply\" button"_q),
+			MakuGram::Notifications::HideReplyButtonEnabled(),
+			[=](bool checked) {
+				MakuGram::Notifications::SetHideReplyButtonEnabled(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Убирает кнопку \"Ответить\" из всплывающих уведомлений Telegram. Если включены кнопки копирования в буфер обмена и отключения уведомлений на 30 минут, обе кнопки аккуратно расположатся справа снизу."),
+				u"Removes the \"Reply\" button from Telegram popup notifications. If the copy-to-clipboard and 30-minute mute buttons are enabled, both buttons will sit neatly in the bottom-right corner."_q));
+
+		if (const auto initialRem = MakuGram::Notifications::GlobalMuteRemainingSeconds(); initialRem > 0) {
+			const auto formatCountdown = [](qint64 secs) {
+				const auto mins = secs / 60;
+				const auto rem = secs % 60;
+				const auto mmss = u"%1:%2"_q
+					.arg(mins, 2, 10, QChar('0'))
+					.arg(rem, 2, 10, QChar('0'));
+				return Tr::Get(
+					QString::fromUtf8("До отключения таймера осталось: %1").arg(mmss),
+					u"Mute timer ends in: %1"_q.arg(mmss));
+			};
+			const auto timerLabel = box->addRow(
+				object_ptr<Ui::FlatLabel>(
+					box,
+					formatCountdown(initialRem),
+					st::boxDividerLabel),
+				style::margins(
+					st::boxRowPadding.left(),
+					style::ConvertScale(8),
+					st::boxRowPadding.right(),
+					style::ConvertScale(10)));
+			const auto tickTimer = new QTimer(timerLabel);
+			tickTimer->setInterval(1000);
+			QObject::connect(tickTimer, &QTimer::timeout, timerLabel, [=] {
+				const auto left = MakuGram::Notifications::GlobalMuteRemainingSeconds();
+				if (left <= 0) {
+					tickTimer->stop();
+					timerLabel->hide();
+				} else {
+					timerLabel->setText(formatCountdown(left));
+				}
+			});
+			tickTimer->start();
+		}
+
 		box->addButton(tr::lng_close(), [=] {
 			box->closeBox();
 		});
@@ -2872,6 +3655,19 @@ void ShowStreamerModeBox(not_null<Window::SessionController*> controller) {
 			Tr::Value(
 				QString::fromUtf8("Скрывает номера телефонов и числовой ID профилей, а также размывает все аватарки пользователей и каналов во всём приложении для защиты личных данных при записи видео, демонстрации экрана или стриминге."),
 				u"Hides phone numbers and profile IDs, and blurs all user and channel avatars across the app to protect personal data during streaming or screen recording."_q));
+
+		AddCheckboxRow(
+			box,
+			Tr::Value(
+				QString::fromUtf8("Вынести переключатель режима стримера в боковое меню"),
+				u"Add Streamer Mode toggle to side menu"_q),
+			MakuGram::Settings::instance().showStreamerModeInMenu(),
+			[=](bool checked) {
+				MakuGram::Settings::instance().setShowStreamerModeInMenu(checked);
+			},
+			Tr::Value(
+				QString::fromUtf8("Добавляет переключатель \"Режим стримера\" в отдельную секцию бокового меню над основным списком для быстрого включения и отключения."),
+				u"Adds a \"Streamer Mode\" toggle to a dedicated section above the main side menu list for quick toggling."_q));
 
 		box->addButton(tr::lng_close(), [=] {
 			box->closeBox();
@@ -2902,10 +3698,10 @@ void ShowAboutBox(not_null<Window::SessionController*> controller) {
 			object_ptr<Ui::FlatLabel>(
 				box,
 				Tr::Value(
-					QString::fromUtf8("Версия: %1 (Telegram Desktop %2)\nАвтор - Марк Аддерли\nОтдельная благодарность за новые функции - pon4ikisdonut (MakuGramR)")
+					QString::fromUtf8("Версия: %1 (Telegram Desktop %2)\nАвтор - Марк Аддерли\nОтдельная благодарность за функции режима невидимки - pon4ikisdonut (MakuGramR)")
 						.arg(MakuGram::kVersion)
 						.arg(AppVersionStr),
-					QString::fromUtf8("Version: %1 (Telegram Desktop %2)\nAuthor - Mark Adderly\nSpecial thanks for features & improvements - pon4ikisdonut (MakuGramR)")
+					QString::fromUtf8("Version: %1 (Telegram Desktop %2)\nAuthor - Mark Adderly\nSpecial thanks for Ghost Mode features - pon4ikisdonut (MakuGramR)")
 						.arg(MakuGram::kVersion)
 						.arg(AppVersionStr)),
 				st::boxLabel),
@@ -3037,7 +3833,7 @@ void BuildMakuGramSection(SectionBuilder &builder) {
 		.title = Tr::Value(QString::fromUtf8("Сообщения"), u"Messages"_q),
 		.icon = { &st::menuIconChats },
 		.onClick = [=] { ShowMessagesBox(controller); },
-		.keywords = { u"currency"_q, u"messages"_q, u"unread"_q, u"spam"_q, u"time"_q, u"seconds"_q, u"валюта"_q, u"сообщения"_q, u"спам"_q, u"время"_q, u"секунды"_q },
+		.keywords = { u"currency"_q, u"messages"_q, u"unread"_q, u"archive"_q, u"spam"_q, u"time"_q, u"seconds"_q, u"reply"_q, u"валюта"_q, u"сообщения"_q, u"архив"_q, u"спам"_q, u"время"_q, u"секунды"_q, u"ответить"_q, u"лично"_q },
 	});
 
 	builder.addButton({
@@ -3058,7 +3854,7 @@ void BuildMakuGramSection(SectionBuilder &builder) {
 		.title = Tr::Value(QString::fromUtf8("Профиль и информация"), u"Profile & Info"_q),
 		.icon = { &st::menuIconProfile },
 		.onClick = [=] { ShowProfileBox(controller); },
-		.keywords = { u"id"_q, u"profile"_q, u"stories"_q, u"subscribers"_q, u"профиль"_q, u"айди"_q, u"сторис"_q, u"истории"_q, u"подписчики"_q },
+		.keywords = { u"id"_q, u"profile"_q, u"stories"_q, u"subscribers"_q, u"forwards"_q, u"shares"_q, u"профиль"_q, u"айди"_q, u"сторис"_q, u"истории"_q, u"подписчики"_q, u"пересылки"_q, u"репосты"_q },
 	});
 
 	builder.addButton({
@@ -3069,17 +3865,45 @@ void BuildMakuGramSection(SectionBuilder &builder) {
 	});
 
 	builder.addButton({
-		.title = Tr::Value(QString::fromUtf8("Внешний вид"), u"Appearance"_q),
-		.icon = { &st::menuIconChangeColors },
+		.title = Tr::Value(QString::fromUtf8("Внешний вид списка чатов"), u"Chat List Appearance"_q),
+		.icon = { &st::menuIconChatBubble },
 		.onClick = [=] { ShowAppearanceBox(controller); },
-		.keywords = { u"appearance"_q, u"compact"_q, u"reactions"_q, u"вид"_q, u"компактный"_q, u"реакции"_q },
+		.keywords = { u"appearance"_q, u"chat"_q, u"list"_q, u"compact"_q, u"reactions"_q, u"tile"_q, u"grid"_q, u"typing"_q, u"вид"_q, u"списка"_q, u"чатов"_q, u"компактный"_q, u"реакции"_q, u"плитка"_q, u"сетка"_q, u"печатает"_q, u"статус"_q },
+	});
+
+	builder.addButton({
+		.title = Tr::Value(QString::fromUtf8("Живые обои"), u"Live Wallpapers"_q),
+		.icon = { &st::menuIconChangeColors },
+		.onClick = [=] { ShowLiveWallpapersBox(controller); },
+		.keywords = { u"wallpaper"_q, u"live"_q, u"gif"_q, u"cache"_q, u"background"_q, u"обои"_q, u"живые"_q, u"кэш"_q, u"фон"_q },
+	});
+
+	builder.addButton({
+		.title = Tr::Value(QString::fromUtf8("Любимые каналы и чаты"), u"Favorite Channels & Chats"_q),
+		.icon = { &st::menuIconFave },
+		.onClick = [=] { ShowFavoritePeersCategoryBox(controller); },
+		.keywords = { u"channels"_q, u"chats"_q, u"favorites"_q, u"каналы"_q, u"чаты"_q, u"любимые"_q },
 	});
 
 	builder.addButton({
 		.title = Tr::Value(QString::fromUtf8("Боковое меню"), u"Side Menu"_q),
 		.icon = { &st::menuIconCustomize },
 		.onClick = [=] { ShowSideMenuBox(controller); },
-		.keywords = { u"menu"_q, u"sidebar"_q, u"proxy"_q, u"wallet"_q, u"money"_q, u"news"_q, u"feed"_q, u"contacts"_q, u"calls"_q, u"night"_q, u"channels"_q, u"chats"_q, u"favorites"_q, u"меню"_q, u"шторка"_q, u"прокси"_q, u"деньги"_q, u"новости"_q, u"лента"_q, u"контакты"_q, u"звонки"_q, u"ночной"_q, u"каналы"_q, u"чаты"_q, u"любимые"_q },
+		.keywords = { u"menu"_q, u"sidebar"_q, u"profile"_q, u"account"_q, u"proxy"_q, u"wallet"_q, u"money"_q, u"news"_q, u"feed"_q, u"contacts"_q, u"calls"_q, u"saved"_q, u"night"_q, u"ghost"_q, u"streamer"_q, u"меню"_q, u"шторка"_q, u"профиль"_q, u"аккаунт"_q, u"прокси"_q, u"деньги"_q, u"новости"_q, u"лента"_q, u"контакты"_q, u"звонки"_q, u"избранное"_q, u"избранные"_q, u"ночной"_q, u"невидимка"_q, u"стример"_q },
+	});
+
+	builder.addButton({
+		.title = Tr::Value(QString::fromUtf8("Контекстное меню"), u"Context Menu"_q),
+		.icon = { &st::menuIconEdit },
+		.onClick = [=] { ShowContextMenuBox(controller); },
+		.keywords = { u"context"_q, u"menu"_q, u"hide"_q, u"formatting"_q, u"reply"_q, u"forward"_q, u"copy"_q, u"paste"_q, u"контекстное"_q, u"меню"_q, u"скрыть"_q, u"форматирование"_q, u"текст"_q, u"троеточие"_q },
+	});
+
+	builder.addButton({
+		.title = Tr::Value(QString::fromUtf8("Недавно прочитанные посты"), u"Recently Read Posts"_q),
+		.icon = { &st::menuIconArticle },
+		.onClick = [=] { ShowRecentReadPostsSettingsBox(controller); },
+		.keywords = { u"recent"_q, u"read"_q, u"viewed"_q, u"posts"_q, u"channels"_q, u"history"_q, u"недавно"_q, u"прочитанные"_q, u"просмотренные"_q, u"посты"_q, u"каналы"_q, u"лента"_q },
 	});
 
 	builder.addButton({
@@ -3087,6 +3911,22 @@ void BuildMakuGramSection(SectionBuilder &builder) {
 		.icon = { &st::menuIconPhoto },
 		.onClick = [=] { ShowMediaBox(controller); },
 		.keywords = { u"media"_q, u"zoom"_q, u"volume"_q, u"медиа"_q, u"масштаб"_q, u"экран"_q },
+	});
+
+	builder.addButton({
+		.title = Tr::Value(QString::fromUtf8("Уведомления"), u"Notifications"_q),
+		.icon = { &st::menuIconNotifications },
+		.onClick = [=] { ShowNotificationsBox(controller); },
+		.keywords = { u"notifications"_q, u"mute"_q, u"copy"_q, u"clipboard"_q, u"bell"_q, u"30"_q, u"уведомления"_q, u"заглушить"_q, u"мут"_q, u"копировать"_q, u"буфер"_q, u"колокольчик"_q },
+	});
+
+	builder.addButton({
+		.title = Tr::Value(
+			QString::fromUtf8("Поиск переписок, постов и каналов"),
+			u"Search Chats, Posts & Channels"_q),
+		.icon = { &st::menuIconGroups },
+		.onClick = [=] { MakuGram::ChannelTools::ShowChannelToolsBox(controller); },
+		.keywords = { u"search"_q, u"channels"_q, u"chats"_q, u"posts"_q, u"video"_q, u"metadata"_q, u"reactions"_q, u"admin"_q, u"creator"_q, u"поиск"_q, u"переписки"_q, u"посты"_q, u"каналы"_q, u"чаты"_q, u"видео"_q, u"метаданные"_q, u"реакции"_q, u"админ"_q, u"администратор"_q, u"создатель"_q },
 	});
 
 	builder.addButton({

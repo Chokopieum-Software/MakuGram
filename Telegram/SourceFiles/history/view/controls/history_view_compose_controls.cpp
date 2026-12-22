@@ -43,6 +43,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "core/click_handler_types.h"
 #include "core/core_settings.h"
+#include "makugram/makugram_live_wallpaper.h"
 #include "core/shortcuts.h"
 #include "core/ui_integration.h"
 #include "data/components/ephemeral_messages.h"
@@ -3616,10 +3617,16 @@ void ComposeControls::updateFieldPlaceholder() {
 			return tr::lng_message_ph();
 		}
 	}();
+	const auto jobAccountId = _session->userId().bare;
+	const auto jobPeerId = _history ? _history->peer->id.value : uint64(0);
 	_field->setPlaceholder(rpl::combine(
+		MakuGram::LiveWallpaper::ActiveJobPlaceholderValue(jobAccountId, jobPeerId),
 		_fieldCustomPlaceholder.value(),
 		std::move(normal)
-	) | rpl::map([](const QString &custom, const QString &normal) {
+	) | rpl::map([](const QString &overrideText, const QString &custom, const QString &normal) {
+		if (!overrideText.isEmpty()) {
+			return overrideText;
+		}
 		return custom.isEmpty() ? normal : custom;
 	}));
 	updateSendButtonType();

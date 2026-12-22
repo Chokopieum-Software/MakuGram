@@ -84,6 +84,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item_helpers.h" // GetErrorForSending.
 #include "history/history_item_reply_markup.h"
 #include "makugram/makugram_ban_tools.h"
+#include "makugram/makugram_live_wallpaper.h"
 #include "history/history_view_pull_to_next_channel.h"
 #include "history/history_view_pull_to_next_channel.h"
 #include "history/history_view_timed_video.h"
@@ -4875,9 +4876,17 @@ void ChatWidget::paintEvent(QPaintEvent *e) {
 	}
 
 	const auto aboveHeight = _topBar->height();
-	const auto bg = e->rect().intersected(
-		QRect(0, aboveHeight, width(), height() - aboveHeight));
-	SectionWidget::PaintBackground(controller(), _theme.get(), this, bg);
+	const auto liveTarget = QRect(0, aboveHeight, width(), std::max(1, height() - aboveHeight));
+	const auto bg = e->rect().intersected(liveTarget);
+	if (!MakuGram::LiveWallpaper::Paint(
+			this,
+			controller(),
+			_peer.get(),
+			liveTarget,
+			bg,
+			controller()->isGifPausedAtLeastFor(Window::GifPauseReason::Any))) {
+		SectionWidget::PaintBackground(controller(), _theme.get(), this, bg);
+	}
 
 	if (_suggestOptions && !_bottom->isButtonActive()) {
 		auto p = QPainter(this);

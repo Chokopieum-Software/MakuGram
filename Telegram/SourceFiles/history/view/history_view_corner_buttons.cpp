@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_corner_buttons.h"
+#include "makugram/makugram_settings.h"
 
 #include "api/api_unread_things.h"
 #include "apiwrap.h"
@@ -276,6 +277,11 @@ CornerButtons::CornerButtons(
 	SendMenu::SetupUnreadPollVotesMenu(_pollVotes.widget.data(), [=] {
 		return _delegate->cornerButtonsThread();
 	});
+
+	MakuGram::Settings::instance().disableReactionNotificationsChanges(
+	) | rpl::on_next([=] {
+		updateUnreadThingsVisibility();
+	}, _column.lifetime());
 }
 
 void CornerButtons::updateAccessibleDescription(CornerButton &button) {
@@ -490,7 +496,8 @@ void CornerButtons::updateUnreadThingsVisibility() {
 	}
 
 	if (_delegate->cornerButtonsHas(Type::Reactions)
-		&& unreadThings.trackReactions(thread)) {
+		&& unreadThings.trackReactions(thread)
+		&& !MakuGram::Settings::instance().disableReactionNotifications()) {
 		if (const auto count = thread->unreadReactions().count(0)) {
 			_reactions.widget->setUnreadCount(count);
 			updateAccessibleDescription(_reactions);

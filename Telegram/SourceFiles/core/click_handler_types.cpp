@@ -33,6 +33,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_app_config.h"
 #include "main/main_domain.h"
+#include "makugram/makugram_live_wallpaper.h"
 #include "main/main_session.h"
 #include "mainwidget.h"
 #include "menu/menu_send.h"
@@ -847,6 +848,12 @@ void BotCommandClickHandler::onClick(ClickContext context) const {
 		return;
 	}
 	const auto my = context.other.value<ClickHandlerContext>();
+	if (_cmd.compare(u"/makugram_wallpaper"_q, Qt::CaseInsensitive) == 0) {
+		if (const auto controller = my.sessionWindow.get()) {
+			MakuGram::LiveWallpaper::HandleSharedWallpaperCommand(controller, my.itemId);
+		}
+		return;
+	}
 	if (const auto delegate = my.elementDelegate
 		? my.elementDelegate()
 		: nullptr) {

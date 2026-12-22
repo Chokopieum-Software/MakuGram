@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/notifications_manager.h"
 
 #include "makugram/makugram_filter.h"
+#include "makugram/makugram_notifications.h"
 #include "makugram/makugram_settings.h"
 
 #include "api/api_reactions_notify_settings.h"
@@ -248,6 +249,9 @@ System::System()
 	settingsChanged(
 	) | rpl::on_next([=](ChangeType type) {
 		if (type == ChangeType::DesktopEnabled) {
+			if (Core::App().settings().desktopNotify()) {
+				MakuGram::Notifications::OnDesktopNotifyManuallyEnabled();
+			}
 			clearAll();
 		} else if (type == ChangeType::ViewParams) {
 			updateAll();
@@ -263,6 +267,10 @@ System::System()
 	 ) | rpl::on_next([=] {
 		createManager();
 	}, lifetime());
+
+	QTimer::singleShot(1500, [] {
+		MakuGram::Notifications::CheckAndScheduleUnmute();
+	});
 }
 
 void System::createManager() {

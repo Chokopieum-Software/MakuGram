@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/send_files_box.h"
+#include "makugram/makugram_lang.h"
 #include "makugram/makugram_settings.h"
 
 #include "base/call_delayed.h"
@@ -59,6 +60,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/compose_ai_button_factory.h"
 #include "ui/controls/emoji_button.h"
 #include "ui/effects/scroll_content_shadow.h"
+#include "ui/layers/layer_widget.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/fields/number_input.h"
 #include "ui/widgets/menu/menu_multiline_action.h"
@@ -755,6 +757,9 @@ SendFilesBox::SendFilesBox(QWidget*, SendFilesBoxDescriptor &&descriptor)
 , _inner(
 	_scroll->setOwnedWidget(
 		object_ptr<Ui::VerticalLayout>(_scroll.data()))) {
+	_expandedWindow = MakuGram::Settings::instance().expandMediaSendDialog();
+	setProperty("makugram_expanded", _expandedWindow);
+	_inner->setProperty("makugram_expanded", _expandedWindow);
 	setReplyTo(descriptor.replyTo);
 	enqueueNextPrepare();
 }
@@ -874,15 +879,65 @@ auto SendFilesBox::prepareSendMenuCallback()
 }
 
 int SendFilesBox::boxWidth() const {
-	return MakuGram::Settings::instance().expandMediaSendDialog()
+	return _expandedWindow
 		? 728
 		: st::boxWideWidth;
 }
 
 int SendFilesBox::captionWidth() const {
-	return MakuGram::Settings::instance().expandMediaSendDialog()
-		? (width() - st::boxPhotoPadding.left() - st::boxPhotoPadding.right())
+	return _expandedWindow
+		? (boxWidth() - st::boxPhotoPadding.left() - st::boxPhotoPadding.right())
 		: st::sendMediaPreviewSize;
+}
+
+void SendFilesBox::setExpandedWindow(bool expanded) {
+	if (_expandedWindow == expanded) {
+		return;
+	}
+	_expandedWindow = expanded;
+	setProperty("makugram_expanded", _expandedWindow);
+	_inner->setProperty("makugram_expanded", _expandedWindow);
+	if (_expandedWindow) {
+		_caption->setMinHeight(160);
+		_caption->setMaxHeight(640);
+	} else {
+		_caption->setMinHeight(_st.files.caption.heightMin);
+		_caption->setMaxHeight(_st.files.caption.heightMax);
+	}
+	applyBlockChanges();
+	const auto targetWidth = boxWidth();
+	_inner->resizeToWidth(targetWidth);
+	generatePreviewFrom(0);
+	_inner->resizeToWidth(targetWidth);
+	refreshPriceTag();
+	_caption->resizeToWidth(captionWidth());
+	updateBoxSize();
+	_dimensionsLifetime.destroy();
+	using namespace rpl::mappers;
+	rpl::combine(
+		_inner->heightValue(),
+		_footerHeight.value(),
+		_titleHeight.value(),
+		_1 + _2 + _3
+	) | rpl::on_next([=](int height) {
+		setDimensions(
+			targetWidth,
+			std::min(st::sendMediaPreviewHeightMax, height),
+			true);
+	}, _dimensionsLifetime);
+	if (const auto layer = dynamic_cast<Ui::LayerWidget*>(parentWidget())) {
+		const auto outer = layer->parentWidget();
+		const auto oldGeom = layer->geometry();
+		layer->parentResized();
+		if (outer) {
+			outer->update(
+				oldGeom.united(layer->geometry()).marginsAdded(
+					st::boxRoundShadow.extend));
+		}
+	}
+	updateControlsGeometry();
+	updateEmojiPanelGeometry();
+	update();
 }
 
 void SendFilesBox::initPreview() {
@@ -1493,7 +1548,8 @@ QImage SendFilesBox::preparePriceTagBg(QSize size) const {
 
 void SendFilesBox::addMenuButton() {
 	const auto details = _sendMenuDetails();
-	if (!hasSendMenu(details) && !canArchiveAll() && !hasArchives()) {
+	const auto hasLargeWindow = MakuGram::Settings::instance().expandMediaSendDialog();
+	if (!hasSendMenu(details) && !canArchiveAll() && !hasArchives() && !hasLargeWindow) {
 		return;
 	}
 
@@ -1522,7 +1578,27 @@ void SendFilesBox::addMenuButton() {
 			_sendMenuCallback,
 			&_st.tabbed.icons,
 			position);
-		if (result == SendMenu::FillMenuResult::Failed || _menu->empty()) {
+		if (result == SendMenu::FillMenuResult::Failed) {
+			_menu = nullptr;
+			return true;
+		}
+		if (MakuGram::Settings::instance().expandMediaSendDialog()) {
+			if (!_menu->empty()) {
+				_menu->addSeparator(&st::expandedMenuSeparator);
+			}
+			const auto expanded = _expandedWindow;
+			Menu::AddCheckedAction(
+				_menu.get(),
+				MakuGram::Tr::Get(
+					QString::fromUtf8("Большое окно"),
+					u"Large window"_q),
+				crl::guard(this, [=] {
+					setExpandedWindow(!expanded);
+				}),
+				&st::menuIconNewWindow,
+				expanded);
+		}
+		if (_menu->empty()) {
 			_menu = nullptr;
 			return true;
 		}
@@ -2385,7 +2461,7 @@ void SendFilesBox::setupCaption() {
 		captionResized();
 	}, _caption->lifetime());
 
-	if (MakuGram::Settings::instance().expandMediaSendDialog()) {
+	if (_expandedWindow) {
 		_caption->setMinHeight(160);
 		_caption->setMaxHeight(640);
 	}

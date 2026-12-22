@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_session_controller.h"
 
 #include "base/call_delayed.h"
+#include "makugram/makugram_chat_grid.h"
 #include "makugram/makugram_settings.h"
 #include "makugram/makugram_updater.h"
 
@@ -2928,7 +2929,9 @@ auto SessionController::computeColumnLayout() const -> ColumnLayout {
 	auto dialogsWidth = 0, chatWidth = 0, thirdWidth = 0;
 
 	auto useOneColumnLayout = [&] {
-		auto minimalNormal = st::columnMinimalWidthLeft
+		auto minimalNormal = (MakuGram::ChatGrid::IsEnabled()
+			? MakuGram::ChatGrid::MinColumnWidth()
+			: st::columnMinimalWidthLeft)
 			+ st::columnMinimalWidthMain;
 		if (_hasDialogs && bodyWidth < minimalNormal) {
 			return true;
@@ -2975,6 +2978,12 @@ auto SessionController::computeColumnLayout() const -> ColumnLayout {
 int SessionController::countDialogsWidthFromRatio(int bodyWidth) const {
 	if (!_hasDialogs) {
 		return 0;
+	}
+	if (MakuGram::ChatGrid::IsEnabled()) {
+		const auto maxAllowed = std::max(
+			MakuGram::ChatGrid::MinColumnWidth(),
+			bodyWidth - st::columnMinimalWidthMain);
+		return std::min(MakuGram::ChatGrid::DesiredColumnWidth(), maxAllowed);
 	}
 	const auto nochat = !mainSectionShown();
 	const auto width = bodyWidth * columns().dialogsWidthRatio(nochat);

@@ -33,10 +33,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/text_utilities.h"
 #include "window/window_session_controller.h"
 
+#include "ui/painter.h"
 #include "styles/style_chat.h"
 #include "styles/style_credits.h"
 
 #include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 
 namespace HistoryView {
 namespace {
@@ -159,6 +161,7 @@ bool BottomInfo::isWide() const {
 		|| _data.scheduleRepeatPeriod
 		|| !_data.author.isEmpty()
 		|| !_views.isEmpty()
+		|| !_forwards.isEmpty()
 		|| !_replies.isEmpty()
 		|| _effect
 		|| _data.tonStake;
@@ -180,16 +183,22 @@ TextState BottomInfo::textState(
 	}
 	if (!_views.isEmpty()) {
 		const auto viewsWidth = _views.maxWidth();
+		const auto forwardsExtra = _forwards.isEmpty()
+			? 0
+			: (st::historyViewsSpace
+				+ _forwards.maxWidth()
+				+ st::historyViewsWidth);
 		const auto right = width()
 			- withTicksWidth
 			- ((_data.flags & Data::Flag::Pinned) ? st::historyPinWidth : 0)
 			- st::historyViewsSpace
 			- st::historyViewsWidth
-			- viewsWidth;
+			- viewsWidth
+			- forwardsExtra;
 		const auto inViews = QRect(
 			right,
 			0,
-			withTicksWidth + st::historyViewsWidth,
+			withTicksWidth + st::historyViewsWidth + forwardsExtra,
 			st::msgDateFont->height
 		).contains(position);
 		if (inViews) {
@@ -375,6 +384,54 @@ void BottomInfo::paint(
 			firstLineBottom + st::historyViewsTop,
 			outer(right, icon));
 	}
+	if (!_forwards.isEmpty()) {
+		const auto forwardsWidth = _forwards.maxWidth();
+		right -= st::historyViewsSpace + forwardsWidth;
+		_forwards.draw(
+			p,
+			{
+				.position = style::rtlpoint(
+					right,
+					position.y(),
+					outerWidth - forwardsWidth),
+				.availableWidth = forwardsWidth,
+				.palette = context.textPalette,
+				.paused = context.paused,
+			});
+
+		right -= st::historyViewsWidth;
+		const auto color = inverted
+			? st->msgDateImgFg()->c
+			: stm->msgDateFg->c;
+		const auto iconLeft = style::rtlpoint(
+			right,
+			0,
+			leftToRight ? (2 * right + st::historyViewsWidth) : outerWidth).x();
+		const auto iconTop = firstLineBottom + st::historyViewsTop;
+		const auto s = float64(st::historyViewsWidth);
+		const auto x0 = iconLeft + s * 0.12;
+		const auto y0 = iconTop + s * 0.14;
+		const auto w = s * 0.68;
+		const auto h = s * 0.56;
+		auto hq = PainterHighQualityEnabler(p);
+		QPainterPath path;
+		path.moveTo(x0 + w, y0 + h * 0.36);
+		path.lineTo(x0 + w * 0.54, y0);
+		path.lineTo(x0 + w * 0.54, y0 + h * 0.22);
+		path.cubicTo(
+			x0 + w * 0.16, y0 + h * 0.22,
+			x0 + w * 0.02, y0 + h * 0.54,
+			x0, y0 + h * 0.96);
+		path.cubicTo(
+			x0 + w * 0.14, y0 + h * 0.64,
+			x0 + w * 0.30, y0 + h * 0.52,
+			x0 + w * 0.54, y0 + h * 0.52);
+		path.lineTo(x0 + w * 0.54, y0 + h * 0.74);
+		path.closeSubpath();
+		p.setPen(Qt::NoPen);
+		p.setBrush(color);
+		p.drawPath(path);
+	}
 	if (!_replies.isEmpty()) {
 		const auto repliesWidth = _replies.maxWidth();
 		right -= st::historyViewsSpace + repliesWidth;
@@ -511,6 +568,7 @@ QSize BottomInfo::countCurrentSize(int newWidth) {
 void BottomInfo::layout() {
 	layoutDateText();
 	layoutViewsText();
+	layoutForwardsText();
 	layoutRepliesText();
 	layoutEffectText();
 	initDimensions();
@@ -598,6 +656,22 @@ void BottomInfo::layoutViewsText() {
 		Ui::NameTextOptions());
 }
 
+void BottomInfo::layoutForwardsText() {
+	if (!MakuGram::Settings::instance().showChannelForwards()
+		|| !_data.forwardsCount
+		|| !*_data.forwardsCount
+		|| !_data.views
+		|| (_data.flags & Data::Flag::Sending)
+		|| (_data.flags & Data::Flag::Shortcut)) {
+		_forwards.clear();
+		return;
+	}
+	_forwards.setText(
+		st::msgDateTextStyle,
+		Lang::FormatCountToShort(*_data.forwardsCount).string,
+		Ui::NameTextOptions());
+}
+
 void BottomInfo::layoutRepliesText() {
 	if (!_data.replies
 		|| !*_data.replies
@@ -633,6 +707,11 @@ QSize BottomInfo::countOptimalSize() {
 	if (!_views.isEmpty()) {
 		width += st::historyViewsSpace
 			+ _views.maxWidth()
+			+ st::historyViewsWidth;
+	}
+	if (!_forwards.isEmpty()) {
+		width += st::historyViewsSpace
+			+ _forwards.maxWidth()
 			+ st::historyViewsWidth;
 	}
 	if (!_replies.isEmpty()) {

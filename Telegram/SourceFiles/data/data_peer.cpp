@@ -1459,7 +1459,7 @@ const QString &PeerData::topBarNameText() const {
 }
 
 int PeerData::nameVersion() const {
-	return _nameVersion;
+	return _nameVersion + MakuGram::Settings::instance().hiddenUsersVersion();
 }
 
 const QString &PeerData::name() const {

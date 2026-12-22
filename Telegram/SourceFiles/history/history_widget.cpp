@@ -215,6 +215,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/screen_reader_mode.h"
 #include "ui/ui_utility.h"
 #include "makugram/makugram_ban_tools.h"
+#include "makugram/makugram_live_wallpaper.h"
+#include "makugram/makugram_settings.h"
 #include "webrtc/webrtc_environment.h"
 #include "window/notifications_manager.h"
 #include "window/window_adaptive.h"
@@ -708,6 +710,13 @@ HistoryWidget::HistoryWidget(
 	_botKeyboardShow->hide();
 	_botKeyboardHide->hide();
 	_botCommandStart->hide();
+
+	rpl::merge(
+		MakuGram::Settings::instance().liveWallpapersEnabledChanges() | rpl::to_empty,
+		MakuGram::Settings::instance().liveWallpapersChanges() | rpl::to_empty
+	) | rpl::on_next([=] {
+		update();
+	}, lifetime());
 
 	session().attachWebView().requestBots();
 	rpl::merge(
@@ -8067,7 +8076,7 @@ void HistoryWidget::updateFieldPlaceholder() {
 
 	const auto ephemeralReply = session().ephemeralMessages()
 		.isEphemeralBotReply(replyTo().messageId);
-	_field->setPlaceholder([&]() -> rpl::producer<QString> {
+	auto normal = [&]() -> rpl::producer<QString> {
 		const auto peer = _history ? _history->peer.get() : nullptr;
 		if (_editMsgId) {
 			return tr::lng_edit_message_text();
@@ -8126,7 +8135,15 @@ void HistoryWidget::updateFieldPlaceholder() {
 		} else {
 			return tr::lng_message_ph();
 		}
-	}());
+	}();
+	const auto jobAccountId = session().userId().bare;
+	const auto jobPeerId = _history ? _history->peer->id.value : uint64(0);
+	_field->setPlaceholder(rpl::combine(
+		MakuGram::LiveWallpaper::ActiveJobPlaceholderValue(jobAccountId, jobPeerId),
+		std::move(normal)
+	) | rpl::map([](const QString &overrideText, const QString &fallback) {
+		return overrideText.isEmpty() ? fallback : overrideText;
+	}));
 	updateSendButtonType();
 }
 
@@ -12037,11 +12054,23 @@ void HistoryWidget::paintEvent(QPaintEvent *e) {
 		updateListSize();
 	}
 
-	Window::SectionWidget::PaintBackground(
-		controller(),
-		controller()->currentChatTheme(),
-		this,
-		e->rect());
+	const auto topBarH = (_topBar && !_topBar->isHidden())
+		? _topBar->height()
+		: 0;
+	const auto liveTarget = QRect(0, topBarH, width(), std::max(1, height() - topBarH));
+	if (!MakuGram::LiveWallpaper::Paint(
+			this,
+			controller(),
+			_peer,
+			liveTarget,
+			e->rect(),
+			controller()->isGifPausedAtLeastFor(Window::GifPauseReason::Any))) {
+		Window::SectionWidget::PaintBackground(
+			controller(),
+			controller()->currentChatTheme(),
+			this,
+			e->rect());
+	}
 
 	auto p = QPainter(this);
 	const auto clip = e->rect();

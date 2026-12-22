@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_list_widget.h"
 
 #include "makugram/makugram_filter.h"
+#include "makugram/makugram_recent_posts.h"
 #include "makugram/makugram_settings.h"
 
 #include "api/api_views.h"
@@ -706,6 +707,15 @@ ListWidget::ListWidget(
 		if (const auto view = viewForItem(item)) {
 			refreshItem(view);
 		}
+	}, lifetime());
+	MakuGram::Settings::instance().showChannelForwardsChanges(
+	) | rpl::on_next([this](bool) {
+		for (const auto &view : _items) {
+			if (view->data()->hasViews()) {
+				refreshItem(view);
+			}
+		}
+		update();
 	}, lifetime());
 	_session->data().itemShowHighlightRequest(
 	) | rpl::on_next([this](auto item) {
@@ -3782,6 +3792,9 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 			if (markingAsViewed && item->hasViews()) {
 				session->api().views().scheduleIncrement(item);
 			}
+			if (_context == Context::History && !isSponsored) {
+				MakuGram::RecentPosts::RecordViewedPost(item);
+			}
 			if (withReaction) {
 				readContents.insert(item);
 			} else if (item->isUnreadMention()
@@ -3976,9 +3989,11 @@ void ListWidget::paintDates(
 					ServiceMessagePainter::PaintDate(
 						p,
 						context.st,
-						ItemDateText(
-							view->data(),
-							IsItemScheduledUntilOnline(view->data())),
+						MakuGram::RecentPosts::IsRecentPostsDelegate(this)
+							? langDayOfMonthFull(view->dateTime().date())
+							: ItemDateText(
+								view->data(),
+								IsItemScheduledUntilOnline(view->data())),
 						dateY,
 						width,
 						_isChatWide);

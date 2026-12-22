@@ -2238,10 +2238,20 @@ struct TranscodeAttempt {
 	// Only the audio track changes, so the frames are remuxed untouched
 	// instead of being decoded and encoded again at a quality loss.
 	const auto videoCodecId = inVideoStream->codecpar->codec_id;
+	const auto sourceBitrate = int64((inVideoStream->codecpar->bit_rate > 0)
+		? inVideoStream->codecpar->bit_rate
+		: input->bit_rate);
+	const auto estimatedBitrate = (totalDuration > 0 && sourceSize > 0)
+		? ((sourceSize * 8 * 1000) / totalDuration)
+		: int64(0);
+	const auto effectiveSourceBitrate = std::max(sourceBitrate, estimatedBitrate);
+	const auto bitrateExceedsMax = (source.maxBitrate > 0)
+		&& (effectiveSourceBitrate <= 0 || effectiveSourceBitrate > source.maxBitrate);
 	const auto copyVideo = !webm
 		&& !plan.bake
 		&& !trimmed
 		&& !limiting
+		&& !bitrateExceedsMax
 		&& (plan.target == coded)
 		&& ((videoCodecId == AV_CODEC_ID_H264)
 			|| (videoCodecId == AV_CODEC_ID_HEVC));
@@ -2294,12 +2304,19 @@ struct TranscodeAttempt {
 		return {};
 	}
 
-	const auto sourceBitrate = int64((inVideoStream->codecpar->bit_rate > 0)
-		? inVideoStream->codecpar->bit_rate
-		: input->bit_rate);
-	const auto targetBitrate = int64(TargetBitrate(target, fps));
-	const auto bitrate = (!plan.bake && sourceBitrate > 0)
-		? std::min(targetBitrate, sourceBitrate)
+	auto targetBitrate = int64(TargetBitrate(target, fps));
+	if (source.maxBitrate < 0) {
+		targetBitrate = (effectiveSourceBitrate > 0)
+			? std::clamp(effectiveSourceBitrate, int64(kMaxBitrate), int64(25'000'000))
+			: int64(16'000'000);
+	} else if (source.maxBitrate > 0) {
+		const auto cap = int64(source.maxBitrate);
+		targetBitrate = (effectiveSourceBitrate > 0)
+			? std::clamp(effectiveSourceBitrate, int64(kMinBitrate), cap)
+			: std::min(targetBitrate * 2, cap);
+	}
+	const auto bitrate = (!plan.bake && effectiveSourceBitrate > 0 && source.maxBitrate <= 0)
+		? std::min(targetBitrate, effectiveSourceBitrate)
 		: targetBitrate;
 	auto outVideoStream = (AVStream*)nullptr;
 	auto encoder = CodecPointer();

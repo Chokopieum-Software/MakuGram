@@ -323,7 +323,7 @@ RequestsBoxController::RowHelper::RowHelper(bool isGroup)
 	BanButtonBgOver())
 , _acceptText(MakuGram::Tr::Get(QString::fromUtf8("Принять"), u"Accept"_q))
 , _rejectText(tr::lng_group_requests_dismiss(tr::now))
-, _banText(tr::lng_makugram_ban_button(tr::now))
+, _banText(MakuGram::Tr::Get(QString::fromUtf8("Забанить"), u"Ban"_q))
 , _acceptTextWidth(st::requestsAcceptButton.style.font->width(_acceptText))
 , _rejectTextWidth(st::requestsRejectButton.style.font->width(_rejectText))
 , _banTextWidth(st::requestsBanButton.style.font->width(_banText)) {
@@ -598,7 +598,9 @@ void RequestsBoxController::banUser(not_null<UserData*> user) {
 
 	remove();
 	delegate()->peerListUiShow()->showToast(
-		tr::lng_makugram_banned_toast(tr::now, lt_user, user->name()));
+		MakuGram::Tr::Get(
+			QString::fromUtf8("%1 был забанен").arg(user->name()),
+			u"%1 has been banned"_q.arg(user->name())));
 }
 
 void RequestsBoxController::processRequest(

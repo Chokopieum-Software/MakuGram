@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/dialogs_inner_widget.h"
 #include "makugram/makugram_settings.h"
+#include "makugram/makugram_secret_folders.h"
 
 #include "api/api_chat_filters.h"
 #include "api/api_feed_events.h"
@@ -435,7 +436,8 @@ InnerWidget::InnerWidget(
 	rpl::merge(
 		MakuGram::Settings::instance().compactChatListChanges(),
 		MakuGram::Settings::instance().hiddenUsersChanges(),
-		MakuGram::Settings::instance().fullHiddenUsersChanges()
+		MakuGram::Settings::instance().fullHiddenUsersChanges(),
+		MakuGram::SecretFolders::FoldersChanges() | rpl::map_to(true)
 	) | rpl::on_next([=] {
 		if (_selected && _selected->isFullHidden()) {
 			_selected = nullptr;
@@ -575,7 +577,9 @@ InnerWidget::InnerWidget(
 		}, _handleChatListEntryTagRefreshesLifetime);
 	}, lifetime());
 
-	session().settings().archiveInMainMenuChanges(
+	rpl::merge(
+		session().settings().archiveInMainMenuChanges() | rpl::to_empty,
+		MakuGram::Settings::instance().showArchiveButtonInTopBarChanges() | rpl::to_empty
 	) | rpl::on_next([=] {
 		refreshWithArchiveSlide();
 	}, lifetime());
@@ -794,7 +798,8 @@ void InnerWidget::refreshWithCollapsedRows(bool toTop) {
 	const auto archive = !_shownList->empty()
 		? _shownList->begin()->get()->folder()
 		: nullptr;
-	const auto inMainMenu = session().settings().archiveInMainMenu();
+	const auto inMainMenu = session().settings().archiveInMainMenu()
+		|| MakuGram::Settings::instance().showArchiveButtonInTopBar();
 	if (archive && (session().settings().archiveCollapsed() || inMainMenu)) {
 		if (_selected && _selected->folder() == archive) {
 			_selected = nullptr;
@@ -5370,7 +5375,8 @@ bool InnerWidget::needCollapsedRowsRefresh() const {
 	const auto archiveIsCollapsed = (archive != nullptr)
 		&& session().settings().archiveCollapsed();
 	const auto archiveIsInMainMenu = (archive != nullptr)
-		&& session().settings().archiveInMainMenu();
+		&& (session().settings().archiveInMainMenu()
+			|| MakuGram::Settings::instance().showArchiveButtonInTopBar());
 	return archiveIsInMainMenu
 		? (collapsedHasArchive || !_skipTopDialog)
 		: archiveIsCollapsed
@@ -5848,6 +5854,9 @@ void InnerWidget::refreshUnreadOnly() {
 				continue;
 			}
 			const auto entry = row->entry();
+			if (entry->asFolder() && MakuGram::Settings::instance().showArchiveButtonInTopBar()) {
+				continue;
+			}
 			const auto badges = entry->chatListBadgesState();
 			const auto history = entry->asHistory();
 			const auto isUnread = badges.unread || badges.mention || (history && history->fakeUnreadWhileOpened());
@@ -5866,9 +5875,13 @@ void InnerWidget::refreshUnreadOnly() {
 		}
 	};
 	const auto owner = &session().data();
-	addUnreadFromList(owner->chatsList()->indexed());
-	if (const auto add = owner->folderLoaded(Data::Folder::kId)) {
-		addUnreadFromList(add->chatsList()->indexed());
+	if (_openedFolder) {
+		addUnreadFromList(_openedFolder->chatsList()->indexed());
+	} else {
+		addUnreadFromList(owner->chatsList()->indexed());
+		if (const auto add = owner->folderLoaded(Data::Folder::kId)) {
+			addUnreadFromList(add->chatsList()->indexed());
+		}
 	}
 	refresh(true);
 	clearMouseSelection(true);

@@ -2225,6 +2225,20 @@ PRIVATE
     makugram/settings_makugram.h
     makugram/makugram_ban_tools.cpp
     makugram/makugram_ban_tools.h
+    makugram/makugram_channel_tools.cpp
+    makugram/makugram_channel_tools.h
+    makugram/makugram_live_wallpaper.cpp
+    makugram/makugram_live_wallpaper.h
+    makugram/makugram_quote_creator.cpp
+    makugram/makugram_quote_creator.h
+    makugram/makugram_secret_folders.cpp
+    makugram/makugram_secret_folders.h
+    makugram/makugram_recent_posts.cpp
+    makugram/makugram_recent_posts.h
+    makugram/makugram_notifications.cpp
+    makugram/makugram_notifications.h
+    makugram/makugram_chat_grid.cpp
+    makugram/makugram_chat_grid.h
     settings/sections/settings_main.cpp
     settings/sections/settings_main.h
     settings/sections/settings_news.cpp

@@ -14,6 +14,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_global_privacy.h"
 #include "makugram/makugram_settings.h"
 #include "makugram/makugram_lang.h"
+#include "makugram/makugram_chat_grid.h"
+#include "makugram/makugram_live_wallpaper.h"
+#include "makugram/makugram_quote_creator.h"
 #include "api/api_polls.h"
 #include "api/api_todo_lists.h"
 #include "api/api_updates.h"
@@ -524,6 +527,8 @@ private:
 	void addCreatePoll();
 	void addCreateTodoList();
 	void addThemeEdit();
+	void addLiveWallpaper();
+	void addQuoteCreator();
 	void addToggleNoForwards();
 	void addBlockUser();
 	void addToggleHiddenUser();
@@ -771,6 +776,17 @@ void Filler::addTogglePin() {
 	} else if (InsideCollapsedCommunity(_request.key.history())) {
 		return;
 	}
+	if (MakuGram::ChatGrid::IsEnabled() && _thread && _thread->asHistory()) {
+		_addAction(
+			MakuGram::Tr::Get(
+				QString::fromUtf8("Настроить плитку чатов"),
+				u"Configure chat grid"_q),
+			[=] {
+				MakuGram::ChatGrid::ShowChatGridConfigBox(controller);
+			},
+			&st::menuIconPin);
+		return;
+	}
 	const auto pinText = [=] {
 		return entry->isPinnedDialog(filterId)
 			? tr::lng_context_unpin_from_top(tr::now)
@@ -888,6 +904,15 @@ void Filler::addStoryDrafts() {
 
 void Filler::addStoryArchive() {
 	const auto channel = _peer ? _peer->asChannel() : nullptr;
+	if (!(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+		&& MakuGram::Settings::instance().contextMenuHidden(
+			MakuGram::Settings::ContextMenuFlag::TopStoriesArchive)
+		&& (_request.section == Section::History
+			|| _request.section == Section::Replies
+			|| _request.section == Section::ChatsList
+			|| _request.section == Section::Scheduled)) {
+		return;
+	}
 	if (!channel || !channel->canEditStories()) {
 		return;
 	}
@@ -903,6 +928,14 @@ void Filler::addStoryArchive() {
 }
 
 void Filler::addToggleFolder() {
+	if (!(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+		&& MakuGram::Settings::instance().contextMenuHidden(
+			MakuGram::Settings::ContextMenuFlag::LeftAddToFolder)
+		&& (_request.section == Section::ContextMenu
+			|| _request.section == Section::SubsectionTabsMenu
+			|| _request.section == Section::SearchResultMenu)) {
+		return;
+	}
 	const auto controller = _controller;
 	const auto history = _request.key.history();
 	if (_topic
@@ -935,6 +968,14 @@ void Filler::addToggleFolder() {
 }
 
 void Filler::addToggleUnreadMark() {
+	if (!(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+		&& MakuGram::Settings::instance().contextMenuHidden(
+			MakuGram::Settings::ContextMenuFlag::LeftMarkRead)
+		&& (_request.section == Section::ContextMenu
+			|| _request.section == Section::SubsectionTabsMenu
+			|| _request.section == Section::SearchResultMenu)) {
+		return;
+	}
 	const auto peer = _peer;
 	const auto unread = MarkAsReadMenu::IsUnreadThread(_thread);
 	const auto history = _request.key.history();
@@ -970,6 +1011,14 @@ void Filler::addToggleUnreadMark() {
 }
 
 void Filler::addNewWindow(bool addSeparator) {
+	if (!(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+		&& MakuGram::Settings::instance().contextMenuHidden(
+			MakuGram::Settings::ContextMenuFlag::LeftNewWindow)
+		&& (_request.section == Section::ContextMenu
+			|| _request.section == Section::SubsectionTabsMenu
+			|| _request.section == Section::SearchResultMenu)) {
+		return;
+	}
 	const auto controller = _controller;
 	if (_folder) {
 		_addAction(tr::lng_context_new_window(tr::now), [=] {
@@ -1090,6 +1139,19 @@ void Filler::addToggleArchive() {
 }
 
 void Filler::addClearHistory() {
+	const auto &mg = MakuGram::Settings::instance();
+	const auto isLeftCtx = (_request.section == Section::ContextMenu
+		|| _request.section == Section::SubsectionTabsMenu
+		|| _request.section == Section::SearchResultMenu);
+	const auto isTopCtx = (_request.section == Section::History
+		|| _request.section == Section::Replies
+		|| _request.section == Section::ChatsList
+		|| _request.section == Section::Scheduled);
+	if (!(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+		&& ((isLeftCtx && mg.contextMenuHidden(MakuGram::Settings::ContextMenuFlag::LeftClearHistory))
+			|| (isTopCtx && mg.contextMenuHidden(MakuGram::Settings::ContextMenuFlag::TopClearHistory)))) {
+		return;
+	}
 	if (_topic || _peer->isMonoforum()) {
 		return;
 	}
@@ -1274,6 +1336,15 @@ void Filler::addBlockUser() {
 		|| user->isVerifyCodes()) {
 		return;
 	}
+	if (!(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+		&& !user->isBlocked()
+		&& MakuGram::Settings::instance().contextMenuHidden(
+			MakuGram::Settings::ContextMenuFlag::LeftBlock)
+		&& (_request.section == Section::ContextMenu
+			|| _request.section == Section::SubsectionTabsMenu
+			|| _request.section == Section::SearchResultMenu)) {
+		return;
+	}
 	const auto window = _controller;
 	const auto restartBot = _restartBot;
 	const auto bound = user->isBlocked();
@@ -1328,6 +1399,9 @@ void Filler::addBlockUser() {
 }
 
 void Filler::addToggleHiddenUser() {
+	if (!MakuGram::Settings::instance().hiddenUsersEnabled()) {
+		return;
+	}
 	const auto user = _peer->asUser();
 	if (!user
 		|| user->isInaccessible()
@@ -1346,6 +1420,9 @@ void Filler::addToggleHiddenUser() {
 }
 
 void Filler::addToggleFullHiddenUser() {
+	if (!MakuGram::Settings::instance().fullHiddenUsersEnabled()) {
+		return;
+	}
 	const auto user = _peer->asUser();
 	if (!user
 		|| user->isInaccessible()
@@ -1445,6 +1522,15 @@ void Filler::addDirectMessages() {
 	if (!monoforum || !monoforum->amMonoforumAdmin()) {
 		return;
 	}
+	if (!(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+		&& MakuGram::Settings::instance().contextMenuHidden(
+			MakuGram::Settings::ContextMenuFlag::TopDirectMessages)
+		&& (_request.section == Section::History
+			|| _request.section == Section::Replies
+			|| _request.section == Section::ChatsList
+			|| _request.section == Section::Scheduled)) {
+		return;
+	}
 	const auto navigation = _controller;
 	_addAction(tr::lng_profile_direct_messages(tr::now), [=] {
 		navigation->showPeerHistory(
@@ -1454,6 +1540,15 @@ void Filler::addDirectMessages() {
 }
 
 void Filler::addExportChat() {
+	if (!(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+		&& MakuGram::Settings::instance().contextMenuHidden(
+			MakuGram::Settings::ContextMenuFlag::TopExportHistory)
+		&& (_request.section == Section::History
+			|| _request.section == Section::Replies
+			|| _request.section == Section::ChatsList
+			|| _request.section == Section::Scheduled)) {
+		return;
+	}
 	if (!_peer->canExportChatHistory()) {
 		return;
 	}
@@ -1491,6 +1586,15 @@ void Filler::addTranslate() {
 }
 
 void Filler::addReport() {
+	if (!(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+		&& MakuGram::Settings::instance().contextMenuHidden(
+			MakuGram::Settings::ContextMenuFlag::TopReport)
+		&& (_request.section == Section::History
+			|| _request.section == Section::Replies
+			|| _request.section == Section::ChatsList
+			|| _request.section == Section::Scheduled)) {
+		return;
+	}
 	const auto chat = _peer->asChat();
 	const auto channel = _peer->asChannel();
 	if (_topic
@@ -1688,6 +1792,15 @@ void Filler::addManageChat() {
 }
 
 void Filler::addBoostChat() {
+	if (!(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+		&& MakuGram::Settings::instance().contextMenuHidden(
+			MakuGram::Settings::ContextMenuFlag::TopBoost)
+		&& (_request.section == Section::History
+			|| _request.section == Section::Replies
+			|| _request.section == Section::ChatsList
+			|| _request.section == Section::Scheduled)) {
+		return;
+	}
 	if (const auto channel = _peer->asChannel()) {
 		if (channel->isMonoforum()) {
 			return;
@@ -1829,6 +1942,15 @@ void Filler::addCreatePoll() {
 }
 
 void Filler::addCreateTodoList() {
+	if (!(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+		&& MakuGram::Settings::instance().contextMenuHidden(
+			MakuGram::Settings::ContextMenuFlag::TopCreateTodo)
+		&& (_request.section == Section::History
+			|| _request.section == Section::Replies
+			|| _request.section == Section::ChatsList
+			|| _request.section == Section::Scheduled)) {
+		return;
+	}
 	if (skipCreateActions()) {
 		return;
 	}
@@ -1878,6 +2000,60 @@ void Filler::addThemeEdit() {
 		tr::lng_chat_theme_wallpaper(tr::now),
 		[=] { controller->toggleChooseChatTheme(user); },
 		&st::menuIconChangeColors);
+}
+
+void Filler::addLiveWallpaper() {
+	if (!MakuGram::Settings::instance().liveWallpapersEnabled() || !_peer) {
+		return;
+	}
+	const auto controller = _controller;
+	const auto peer = _peer;
+	_addAction(
+		MakuGram::Tr::Get(
+			QString::fromUtf8("Живые обои"),
+			u"Live wallpaper"_q),
+		[=] { MakuGram::LiveWallpaper::ShowPickerBox(controller, peer); },
+		&st::menuIconPhoto);
+
+	const auto accountId = controller->session().userId().bare;
+	if (!peer->isBroadcast()
+		&& MakuGram::Settings::instance().liveWallpaperForChat(accountId, peer->id.value).has_value()
+		&& Data::CanSend(peer, ChatRestriction::SendVideos)) {
+		_addAction(
+			MakuGram::Tr::Get(
+				QString::fromUtf8("Поделиться живыми обоями"),
+				u"Share live wallpaper"_q),
+			[=] { MakuGram::LiveWallpaper::ShareCurrentWallpaper(controller, peer); },
+			&st::menuIconShare);
+	}
+
+	if (MakuGram::Settings::instance().ownLiveWallpaperForChat(accountId, peer->id.value).has_value()) {
+		_addAction(
+			MakuGram::Tr::Get(
+				QString::fromUtf8("Убрать живые обои"),
+				u"Remove live wallpaper"_q),
+			[=] {
+				MakuGram::Settings::instance().removeLiveWallpaperForChat(accountId, peer->id.value);
+				controller->showToast(MakuGram::Tr::Get(
+					QString::fromUtf8("Живые обои удалены"),
+					u"Live wallpaper removed"_q));
+			},
+			&st::menuIconDelete);
+	}
+}
+
+void Filler::addQuoteCreator() {
+	if (!MakuGram::QuoteCreator::IsEnabled() || !_peer || _peer->isBroadcast()) {
+		return;
+	}
+	const auto controller = _controller;
+	const auto peer = _peer;
+	_addAction(
+		MakuGram::Tr::Get(
+			QString::fromUtf8("Создать картинку"),
+			u"Create quote image"_q),
+		[=] { MakuGram::QuoteCreator::ShowQuoteCreatorBox(controller, peer); },
+		&st::menuIconPhoto);
 }
 
 void ShowDisableSharingBox(
@@ -2345,7 +2521,9 @@ void Filler::fillSearchResultMenuActions() {
 }
 
 void Filler::fillHistoryActions() {
-	addToggleMuteSubmenu(true);
+	addLiveWallpaper();
+	addQuoteCreator();
+	addToggleMuteSubmenu(false);
 	addCreateTopic();
 	addInfo();
 	addViewAsTopics();
@@ -2405,6 +2583,7 @@ void Filler::fillProfileActions() {
 }
 
 void Filler::fillRepliesActions() {
+	addLiveWallpaper();
 	if (_topic) {
 		addInfo();
 		addManageTopic();

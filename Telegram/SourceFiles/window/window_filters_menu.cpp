@@ -45,6 +45,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_main_menu.h"
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
+#include "makugram/makugram_settings.h"
 
 #include <QtGui/QtEvents>
 
@@ -191,8 +192,13 @@ void FiltersMenu::setup() {
 		_reorder->finishReordering();
 	}, _outer.lifetime());
 
-	_menu.setClickedCallback([=] {
-		_session->widget()->showMainMenu();
+	_menu.setAcceptBoth(true);
+	_menu.addClickHandler([=](Qt::MouseButton button) {
+		if (button == Qt::RightButton) {
+			MakuGram::Settings::instance().switchToPreviousAccount();
+		} else {
+			_session->widget()->showMainMenu();
+		}
 	});
 
 	Core::App().settings().chatFiltersTabsModeValue(

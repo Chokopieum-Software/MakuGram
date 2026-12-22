@@ -94,6 +94,7 @@ struct VideoSource {
 
 	bool silentAudio = false;
 	float64 fpsLimit = 0.;
+	int maxBitrate = 0;
 
 	crl::time coverPosition = -1;
 

@@ -3,20 +3,30 @@ This file is part of MakuGram,
 a custom Telegram Desktop client fork.
 */
 #include "makugram/makugram_settings.h"
+#include "makugram/makugram_chat_grid.h"
 #include "makugram/makugram_updater.h"
 #include "data/data_peer.h"
 #include "data/data_user.h"
 #include "data/data_session.h"
 #include "data/data_changes.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
 #include "main/main_session.h"
 #include "core/application.h"
 #include "core/core_settings.h"
+#include "window/window_controller.h"
+#include "window/window_separate_id.h"
 #include "rpl/then.h"
 #include "config.h"
 #include <QtGui/QImage>
 
 #include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#include <QtCore/QSet>
 #include <QtCore/QSettings>
+#include <QtCore/QStandardPaths>
 #include <QtCore/QStringList>
 #include <QtCore/QTimer>
 #include <QtCore/QVariantMap>
@@ -131,6 +141,63 @@ std::vector<HiddenUserEntry> BuildHiddenEntries(
 	return result;
 }
 
+QString LiveWallpaperChatKey(uint64 accountUserId, uint64 peerId) {
+	return QString::number(accountUserId) + '_' + QString::number(peerId);
+}
+
+LiveWallpaperEntry ClampLiveWallpaperEntry(const LiveWallpaperEntry &entry) {
+	auto result = entry;
+	result.cropW = std::clamp(result.cropW, 0.05, 1.0);
+	result.cropH = std::clamp(result.cropH, 0.05, 1.0);
+	result.cropX = std::clamp(result.cropX, 0.0, 1.0 - result.cropW);
+	result.cropY = std::clamp(result.cropY, 0.0, 1.0 - result.cropH);
+	result.dimPercent = std::clamp(result.dimPercent, 0, 80);
+	return result;
+}
+
+void LoadLiveWallpapers(QMap<QString, LiveWallpaperEntry> &out) {
+	out.clear();
+	QSettings s("MakuGram", "MakuGram");
+	const auto raw = s.value(u"liveWallpapersMap"_q).toMap();
+	for (auto it = raw.begin(); it != raw.end(); ++it) {
+		const auto item = it.value().toMap();
+		const auto path = item.value(u"filePath"_q).toString().trimmed();
+		if (path.isEmpty() || !QFileInfo::exists(path)) {
+			continue;
+		}
+		LiveWallpaperEntry entry;
+		entry.filePath = path;
+		entry.cropX = item.value(u"cropX"_q, 0.0).toDouble();
+		entry.cropY = item.value(u"cropY"_q, 0.0).toDouble();
+		entry.cropW = item.value(u"cropW"_q, 1.0).toDouble();
+		entry.cropH = item.value(u"cropH"_q, 1.0).toDouble();
+		entry.dimPercent = item.value(u"dimPercent"_q, 20).toInt();
+		entry.stretch = item.value(u"stretch"_q, false).toBool();
+		out.insert(it.key(), ClampLiveWallpaperEntry(entry));
+	}
+}
+
+void SaveLiveWallpapers(const QMap<QString, LiveWallpaperEntry> &map) {
+	QVariantMap raw;
+	for (auto it = map.begin(); it != map.end(); ++it) {
+		const auto &entry = it.value();
+		if (entry.filePath.isEmpty()) {
+			continue;
+		}
+		QVariantMap item;
+		item.insert(u"filePath"_q, entry.filePath);
+		item.insert(u"cropX"_q, entry.cropX);
+		item.insert(u"cropY"_q, entry.cropY);
+		item.insert(u"cropW"_q, entry.cropW);
+		item.insert(u"cropH"_q, entry.cropH);
+		item.insert(u"dimPercent"_q, entry.dimPercent);
+		item.insert(u"stretch"_q, entry.stretch);
+		raw.insert(it.key(), item);
+	}
+	QSettings s("MakuGram", "MakuGram");
+	s.setValue(u"liveWallpapersMap"_q, raw);
+}
+
 } // namespace
 
 QString NormalizeRussianText(const QString &text) {
@@ -230,17 +297,26 @@ Settings::Settings() {
 	_bypassRestrictedContent = s.value("bypassRestrictedContent", false).toBool();
 	_showUnreadFilterButton = s.value("showUnreadFilterButton", true).toBool();
 	_unreadOnlyActive = false;
+	_showArchiveButtonInTopBar = s.value("showArchiveButtonInTopBar", false).toBool();
 	_quickMassDeleteMyMessages = s.value("quickMassDeleteMyMessages", false).toBool();
 	_searchUserMessagesInChat = s.value("searchUserMessagesInChat", true).toBool();
 	_compactChatList = s.value("compactChatList", false).toBool();
-	_disableReactionAnimations = s.value("disableReactionAnimations", false).toBool();
+	_disableReactionNotifications = s.value("disableReactionNotifications", false).toBool();
+	_liveWallpapersEnabled = s.value("liveWallpapersEnabled", false).toBool();
+	_liveWallpapersKeepPlayingMinimized = s.value("liveWallpapersKeepPlayingMinimized", false).toBool();
+	LoadLiveWallpapers(_liveWallpapers);
 	_disableStories = s.value("disableStories", false).toBool();
 	_disableNewsFeed = s.value("disableNewsFeed", false).toBool();
 	_showProxyInMenu = s.value("showProxyInMenu", true).toBool();
+	_quickAccountSwitch = s.value("quickAccountSwitch", false).toBool();
+	_showAdminLogButtonInTopBar = s.value("showAdminLogButtonInTopBar", false).toBool();
+	_previousAccountId = uint64(s.value("quickSwitchPrevAccountId", 0).toULongLong());
 	_showMakuGramInMenu = s.value("showMakuGramInMenu", false).toBool();
 	_showFavoriteChannelsInMenu = s.value("showFavoriteChannelsInMenu", false).toBool();
 	_showFavoriteChatsInMenu = s.value("showFavoriteChatsInMenu", false).toBool();
 	_hideWalletButton = s.value("hideWalletButton", false).toBool();
+	_hideMyProfileButton = s.value("hideMyProfileButton", false).toBool();
+	_hideAddAccountButton = s.value("hideAddAccountButton", false).toBool();
 	_hideCreateGroupButton = s.value("hideCreateGroupButton", false).toBool();
 	_hideCreateChannelButton = s.value("hideCreateChannelButton", false).toBool();
 	_hideContactsButton = s.value("hideContactsButton", false).toBool();
@@ -263,6 +339,19 @@ Settings::Settings() {
 	_fullHiddenUsersEnabled = s.value("fullHiddenUsersEnabled", true).toBool();
 	_fullHiddenUsersRaw = s.value("fullHiddenUsersRaw", QString()).toString();
 	LoadHiddenDates(u"fullHiddenUsersDates"_q, _fullHiddenUsersAddedAt);
+	_contextMenuHiddenMask = uint64(s.value("contextMenuHiddenMask", 0).toULongLong());
+	_promoteFormattingMenu = s.value("promoteFormattingMenu", false).toBool();
+	_showGhostModeInMenu = s.value("showGhostModeInMenu", false).toBool();
+	_showStreamerModeInMenu = s.value("showStreamerModeInMenu", false).toBool();
+	_replyPrivatelyEnabled = s.value("replyPrivatelyEnabled", false).toBool();
+	_showChannelForwards = s.value("showChannelForwards", false).toBool();
+	_recentReadPostsEnabled = s.value("recentReadPostsEnabled", false).toBool();
+	_recentReadPostsRetentionHours = s.value("recentReadPostsRetentionHours", 168).toInt();
+	if (_recentReadPostsRetentionHours != 24
+		&& _recentReadPostsRetentionHours != 72
+		&& _recentReadPostsRetentionHours != 168) {
+		_recentReadPostsRetentionHours = 168;
+	}
 
 	parseSpamKeywords();
 	parseHiddenUsers();
@@ -696,6 +785,23 @@ rpl::producer<bool> Settings::unreadOnlyActiveChanges() const {
 	return _unreadOnlyActiveChanges.events();
 }
 
+bool Settings::showArchiveButtonInTopBar() const {
+	return _showArchiveButtonInTopBar;
+}
+
+void Settings::setShowArchiveButtonInTopBar(bool enabled) {
+	if (_showArchiveButtonInTopBar != enabled) {
+		_showArchiveButtonInTopBar = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("showArchiveButtonInTopBar", enabled);
+		_showArchiveButtonInTopBarChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::showArchiveButtonInTopBarChanges() const {
+	return _showArchiveButtonInTopBarChanges.events();
+}
+
 bool Settings::quickMassDeleteMyMessages() const {
 	return _quickMassDeleteMyMessages;
 }
@@ -740,6 +846,9 @@ void Settings::setCompactChatList(bool enabled) {
 		QSettings s("MakuGram", "MakuGram");
 		s.setValue("compactChatList", enabled);
 		_compactChatListChanges.fire_copy(enabled);
+		if (enabled && MakuGram::ChatGrid::IsEnabled()) {
+			MakuGram::ChatGrid::SetEnabled(false);
+		}
 	}
 }
 
@@ -747,21 +856,271 @@ rpl::producer<bool> Settings::compactChatListChanges() const {
 	return _compactChatListChanges.events();
 }
 
-bool Settings::disableReactionAnimations() const {
-	return _disableReactionAnimations;
+bool Settings::disableReactionNotifications() const {
+	return _disableReactionNotifications;
 }
 
-void Settings::setDisableReactionAnimations(bool enabled) {
-	if (_disableReactionAnimations != enabled) {
-		_disableReactionAnimations = enabled;
+void Settings::setDisableReactionNotifications(bool enabled) {
+	if (_disableReactionNotifications != enabled) {
+		_disableReactionNotifications = enabled;
 		QSettings s("MakuGram", "MakuGram");
-		s.setValue("disableReactionAnimations", enabled);
-		_disableReactionAnimationsChanges.fire_copy(enabled);
+		s.setValue("disableReactionNotifications", enabled);
+		_disableReactionNotificationsChanges.fire_copy(enabled);
 	}
 }
 
-rpl::producer<bool> Settings::disableReactionAnimationsChanges() const {
-	return _disableReactionAnimationsChanges.events();
+rpl::producer<bool> Settings::disableReactionNotificationsChanges() const {
+	return _disableReactionNotificationsChanges.events();
+}
+
+bool Settings::liveWallpapersEnabled() const {
+	return _liveWallpapersEnabled;
+}
+
+void Settings::setLiveWallpapersEnabled(bool enabled) {
+	if (_liveWallpapersEnabled != enabled) {
+		_liveWallpapersEnabled = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("liveWallpapersEnabled", enabled);
+		_liveWallpapersEnabledChanges.fire_copy(enabled);
+		_liveWallpapersChanges.fire_copy(true);
+	}
+}
+
+rpl::producer<bool> Settings::liveWallpapersEnabledChanges() const {
+	return _liveWallpapersEnabledChanges.events();
+}
+
+bool Settings::liveWallpapersKeepPlayingMinimized() const {
+	return _liveWallpapersKeepPlayingMinimized;
+}
+
+void Settings::setLiveWallpapersKeepPlayingMinimized(bool enabled) {
+	if (_liveWallpapersKeepPlayingMinimized != enabled) {
+		_liveWallpapersKeepPlayingMinimized = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("liveWallpapersKeepPlayingMinimized", enabled);
+		_liveWallpapersKeepPlayingMinimizedChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::liveWallpapersKeepPlayingMinimizedChanges() const {
+	return _liveWallpapersKeepPlayingMinimizedChanges.events();
+}
+
+QString Settings::liveWallpapersDir() const {
+	auto base = qEnvironmentVariable("APPDATA");
+	if (base.isEmpty()) {
+		base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+	}
+	const auto dir = QDir::cleanPath(base + u"/MakuGram/LiveWallpaper"_q);
+	QDir().mkpath(dir);
+	return dir;
+}
+
+qint64 Settings::liveWallpapersCacheSizeBytes() const {
+	const auto dir = QDir(liveWallpapersDir());
+	if (!dir.exists()) {
+		return 0;
+	}
+	qint64 total = 0;
+	const auto entries = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
+	for (const auto &info : entries) {
+		total += info.size();
+	}
+	return total;
+}
+
+qint64 Settings::liveWallpapersUnusedCacheSizeBytes() const {
+	const auto dir = QDir(liveWallpapersDir());
+	if (!dir.exists()) {
+		return 0;
+	}
+	QSet<QString> activePaths;
+	for (auto it = _liveWallpapers.constBegin(); it != _liveWallpapers.constEnd(); ++it) {
+		if (!it.value().filePath.isEmpty()) {
+			activePaths.insert(
+				QDir::cleanPath(QFileInfo(it.value().filePath).absoluteFilePath()).toLower());
+		}
+	}
+	qint64 unused = 0;
+	const auto entries = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
+	for (const auto &info : entries) {
+		const auto clean = QDir::cleanPath(info.absoluteFilePath()).toLower();
+		if (!activePaths.contains(clean)) {
+			unused += info.size();
+		}
+	}
+	return unused;
+}
+
+qint64 Settings::clearUnusedLiveWallpapers() {
+	const auto dir = QDir(liveWallpapersDir());
+	if (!dir.exists()) {
+		return 0;
+	}
+	QSet<QString> activePaths;
+	for (auto it = _liveWallpapers.constBegin(); it != _liveWallpapers.constEnd(); ++it) {
+		if (!it.value().filePath.isEmpty()) {
+			activePaths.insert(
+				QDir::cleanPath(QFileInfo(it.value().filePath).absoluteFilePath()).toLower());
+		}
+	}
+	qint64 freed = 0;
+	const auto entries = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
+	for (const auto &info : entries) {
+		const auto clean = QDir::cleanPath(info.absoluteFilePath()).toLower();
+		if (!activePaths.contains(clean)) {
+			const auto sz = info.size();
+			if (QFile::remove(info.absoluteFilePath())) {
+				freed += sz;
+			}
+		}
+	}
+	return freed;
+}
+
+void RemoveFileWithRetry(const QString &absPath, int attempt = 0) {
+	if (absPath.isEmpty() || !QFileInfo::exists(absPath)) {
+		return;
+	}
+	if (QFile::remove(absPath) || !QFileInfo::exists(absPath)) {
+		return;
+	}
+	if (attempt < 5) {
+		const auto delayMs = (attempt + 1) * 150;
+		QTimer::singleShot(delayMs, [absPath, next = attempt + 1] {
+			RemoveFileWithRetry(absPath, next);
+		});
+	}
+}
+
+void Settings::clearAllLiveWallpapers() {
+	_liveWallpapers.clear();
+	SaveLiveWallpapers(_liveWallpapers);
+	_liveWallpapersChanges.fire_copy(true);
+	const auto dir = QDir(liveWallpapersDir());
+	if (dir.exists()) {
+		const auto entries = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
+		for (const auto &info : entries) {
+			RemoveFileWithRetry(info.absoluteFilePath());
+		}
+	}
+}
+
+bool Settings::removeLiveWallpaperFileFromCache(const QString &filePath) {
+	if (filePath.isEmpty()) {
+		return false;
+	}
+	const auto absPath = QDir::cleanPath(QFileInfo(filePath).absoluteFilePath());
+	const auto targetLower = absPath.toLower();
+	bool changed = false;
+	for (auto it = _liveWallpapers.begin(); it != _liveWallpapers.end(); ) {
+		const auto entryPath = QDir::cleanPath(
+			QFileInfo(it.value().filePath).absoluteFilePath()).toLower();
+		if (entryPath == targetLower) {
+			it = _liveWallpapers.erase(it);
+			changed = true;
+		} else {
+			++it;
+		}
+	}
+	if (changed) {
+		SaveLiveWallpapers(_liveWallpapers);
+		_liveWallpapersChanges.fire_copy(true);
+	}
+	if (!QFileInfo::exists(absPath)) {
+		return true;
+	}
+	if (QFile::remove(absPath) || !QFileInfo::exists(absPath)) {
+		return true;
+	}
+	RemoveFileWithRetry(absPath, 0);
+	return true;
+}
+
+std::optional<LiveWallpaperEntry> Settings::ownLiveWallpaperForChat(
+		uint64 accountUserId,
+		uint64 peerId) const {
+	if (peerId == 0) {
+		return std::nullopt;
+	}
+	const auto key = LiveWallpaperChatKey(accountUserId, peerId);
+	const auto it = _liveWallpapers.constFind(key);
+	if (it != _liveWallpapers.constEnd() && QFileInfo::exists(it.value().filePath)) {
+		return it.value();
+	}
+	return std::nullopt;
+}
+
+std::optional<LiveWallpaperEntry> Settings::globalLiveWallpaper() const {
+	const auto it = _liveWallpapers.constFind(u"global"_q);
+	if (it != _liveWallpapers.constEnd() && QFileInfo::exists(it.value().filePath)) {
+		return it.value();
+	}
+	return std::nullopt;
+}
+
+std::optional<LiveWallpaperEntry> Settings::liveWallpaperForChat(
+		uint64 accountUserId,
+		uint64 peerId) const {
+	if (!_liveWallpapersEnabled) {
+		return std::nullopt;
+	}
+	if (const auto own = ownLiveWallpaperForChat(accountUserId, peerId)) {
+		return own;
+	}
+	return globalLiveWallpaper();
+}
+
+void Settings::setLiveWallpaperForChat(
+		uint64 accountUserId,
+		uint64 peerId,
+		const LiveWallpaperEntry &entry) {
+	if (peerId == 0 || entry.filePath.isEmpty()) {
+		return;
+	}
+	const auto key = LiveWallpaperChatKey(accountUserId, peerId);
+	_liveWallpapers.insert(key, ClampLiveWallpaperEntry(entry));
+	SaveLiveWallpapers(_liveWallpapers);
+	_liveWallpapersChanges.fire_copy(true);
+}
+
+void Settings::removeLiveWallpaperForChat(uint64 accountUserId, uint64 peerId) {
+	if (peerId == 0) {
+		return;
+	}
+	const auto key = LiveWallpaperChatKey(accountUserId, peerId);
+	if (!_liveWallpapers.contains(key)) {
+		return;
+	}
+	_liveWallpapers.remove(key);
+	SaveLiveWallpapers(_liveWallpapers);
+	_liveWallpapersChanges.fire_copy(true);
+}
+
+void Settings::setGlobalLiveWallpaper(const LiveWallpaperEntry &entry) {
+	if (entry.filePath.isEmpty()) {
+		return;
+	}
+	const auto key = u"global"_q;
+	_liveWallpapers.insert(key, ClampLiveWallpaperEntry(entry));
+	SaveLiveWallpapers(_liveWallpapers);
+	_liveWallpapersChanges.fire_copy(true);
+}
+
+void Settings::removeGlobalLiveWallpaper() {
+	const auto key = u"global"_q;
+	if (!_liveWallpapers.contains(key)) {
+		return;
+	}
+	_liveWallpapers.remove(key);
+	SaveLiveWallpapers(_liveWallpapers);
+	_liveWallpapersChanges.fire_copy(true);
+}
+
+rpl::producer<bool> Settings::liveWallpapersChanges() const {
+	return _liveWallpapersChanges.events();
 }
 
 bool Settings::disableStories() const {
@@ -813,6 +1172,125 @@ void Settings::setShowProxyInMenu(bool enabled) {
 
 rpl::producer<bool> Settings::showProxyInMenuChanges() const {
 	return _showProxyInMenuChanges.events();
+}
+
+bool Settings::quickAccountSwitch() const {
+	return _quickAccountSwitch;
+}
+
+void Settings::setQuickAccountSwitch(bool enabled) {
+	if (_quickAccountSwitch != enabled) {
+		_quickAccountSwitch = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("quickAccountSwitch", enabled);
+		_quickAccountSwitchChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::quickAccountSwitchChanges() const {
+	return _quickAccountSwitchChanges.events();
+}
+
+void Settings::recordActiveAccount(uint64 userId) {
+	if (!userId) {
+		return;
+	}
+	if (_activeAccountId != 0 && _activeAccountId != userId) {
+		_previousAccountId = _activeAccountId;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue(
+			"quickSwitchPrevAccountId",
+			QVariant::fromValue(qulonglong(_previousAccountId)));
+	}
+	_activeAccountId = userId;
+}
+
+bool Settings::switchToPreviousAccount() {
+	if (!_quickAccountSwitch) {
+		return false;
+	}
+	auto &domain = Core::App().domain();
+	if (!domain.started()) {
+		return false;
+	}
+	const auto current = &domain.active();
+	const auto currentId = current->sessionExists()
+		? current->session().userId().bare
+		: uint64(0);
+	if (currentId) {
+		if (_activeAccountId == 0) {
+			_activeAccountId = currentId;
+		} else if (_activeAccountId != currentId) {
+			_previousAccountId = _activeAccountId;
+			_activeAccountId = currentId;
+		}
+	}
+	Main::Account *target = nullptr;
+	Main::Account *fallback = nullptr;
+	for (const auto &account : domain.orderedAccounts()) {
+		if (account.get() == current || !account->sessionExists()) {
+			continue;
+		}
+		const auto uid = account->session().userId().bare;
+		if (!fallback) {
+			fallback = account.get();
+		}
+		if (_previousAccountId != 0 && uid == _previousAccountId) {
+			target = account.get();
+			break;
+		}
+	}
+	if (!target) {
+		target = fallback;
+	}
+	if (!target) {
+		return false;
+	}
+	const auto targetId = target->session().userId().bare;
+	if (currentId) {
+		_previousAccountId = currentId;
+		_activeAccountId = targetId;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue(
+			"quickSwitchPrevAccountId",
+			QVariant::fromValue(qulonglong(_previousAccountId)));
+	}
+	QTimer::singleShot(0, [targetId] {
+		auto &dom = Core::App().domain();
+		if (!dom.started()) {
+			return;
+		}
+		for (const auto &account : dom.orderedAccounts()) {
+			if (account->sessionExists()
+				&& account->session().userId().bare == targetId) {
+				if (const auto window = Core::App().separateWindowFor(
+						not_null(account.get()))) {
+					window->activate();
+				} else {
+					dom.maybeActivate(account.get());
+				}
+				break;
+			}
+		}
+	});
+	return true;
+}
+
+bool Settings::showAdminLogButtonInTopBar() const {
+	return _showAdminLogButtonInTopBar;
+}
+
+void Settings::setShowAdminLogButtonInTopBar(bool enabled) {
+	if (_showAdminLogButtonInTopBar != enabled) {
+		_showAdminLogButtonInTopBar = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("showAdminLogButtonInTopBar", enabled);
+		_showAdminLogButtonInTopBarChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::showAdminLogButtonInTopBarChanges() const {
+	return _showAdminLogButtonInTopBarChanges.events();
 }
 
 bool Settings::showMakuGramInMenu() const {
@@ -1085,6 +1563,40 @@ void Settings::setHideWalletButton(bool enabled) {
 
 rpl::producer<bool> Settings::hideWalletButtonChanges() const {
 	return _hideWalletButtonChanges.events();
+}
+
+bool Settings::hideMyProfileButton() const {
+	return _hideMyProfileButton;
+}
+
+void Settings::setHideMyProfileButton(bool enabled) {
+	if (_hideMyProfileButton != enabled) {
+		_hideMyProfileButton = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("hideMyProfileButton", enabled);
+		_hideMyProfileButtonChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::hideMyProfileButtonChanges() const {
+	return _hideMyProfileButtonChanges.events();
+}
+
+bool Settings::hideAddAccountButton() const {
+	return _hideAddAccountButton;
+}
+
+void Settings::setHideAddAccountButton(bool enabled) {
+	if (_hideAddAccountButton != enabled) {
+		_hideAddAccountButton = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("hideAddAccountButton", enabled);
+		_hideAddAccountButtonChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::hideAddAccountButtonChanges() const {
+	return _hideAddAccountButtonChanges.events();
 }
 
 bool Settings::hideCreateGroupButton() const {
@@ -1388,6 +1900,7 @@ void Settings::setHiddenUsersEnabled(bool enabled) {
 		_hiddenUsersEnabled = enabled;
 		QSettings s("MakuGram", "MakuGram");
 		s.setValue("hiddenUsersEnabled", enabled);
+		notifyHiddenUsersPeersUpdated();
 		_hiddenUsersEnabledChanges.fire_copy(enabled);
 		_hiddenUsersChanges.fire(true);
 	}
@@ -1407,6 +1920,7 @@ void Settings::setHiddenUsersRaw(const QString &raw) {
 		parseHiddenUsers();
 		QSettings s("MakuGram", "MakuGram");
 		s.setValue("hiddenUsersRaw", raw);
+		notifyHiddenUsersPeersUpdated();
 		_hiddenUsersChanges.fire(true);
 	}
 }
@@ -1604,6 +2118,7 @@ void Settings::setFullHiddenUsersEnabled(bool enabled) {
 		_fullHiddenUsersEnabled = enabled;
 		QSettings s("MakuGram", "MakuGram");
 		s.setValue("fullHiddenUsersEnabled", enabled);
+		notifyHiddenUsersPeersUpdated();
 		_fullHiddenUsersEnabledChanges.fire_copy(enabled);
 		_fullHiddenUsersChanges.fire(true);
 	}
@@ -1623,6 +2138,7 @@ void Settings::setFullHiddenUsersRaw(const QString &raw) {
 		parseFullHiddenUsers();
 		QSettings s("MakuGram", "MakuGram");
 		s.setValue("fullHiddenUsersRaw", raw);
+		notifyHiddenUsersPeersUpdated();
 		_fullHiddenUsersChanges.fire(true);
 	}
 }
@@ -1751,6 +2267,209 @@ bool Settings::isUserFullHidden(const PeerData *peer) const {
 
 rpl::producer<bool> Settings::fullHiddenUsersChanges() const {
 	return _fullHiddenUsersChanges.events();
+}
+
+int Settings::hiddenUsersVersion() const {
+	return _hiddenUsersVersion;
+}
+
+void Settings::notifyHiddenUsersPeersUpdated() {
+	++_hiddenUsersVersion;
+	if (!Core::IsAppLaunched()) {
+		return;
+	}
+	auto &domain = Core::App().domain();
+	if (!domain.started()) {
+		return;
+	}
+	for (const auto &account : domain.orderedAccounts()) {
+		if (!account->sessionExists()) {
+			continue;
+		}
+		auto &session = account->session();
+		session.data().enumerateUsers([&](not_null<UserData*> user) {
+			session.changes().peerUpdated(
+				user,
+				Data::PeerUpdate::Flag::Name | Data::PeerUpdate::Flag::Photo);
+		});
+	}
+}
+
+bool Settings::contextMenuHidden(ContextMenuFlag flag) const {
+	return (_contextMenuHiddenMask & (uint64(1) << uint32(flag))) != 0;
+}
+
+void Settings::setContextMenuHidden(ContextMenuFlag flag, bool hidden) {
+	const auto bit = (uint64(1) << uint32(flag));
+	const auto updated = hidden
+		? (_contextMenuHiddenMask | bit)
+		: (_contextMenuHiddenMask & ~bit);
+	if (_contextMenuHiddenMask != updated) {
+		_contextMenuHiddenMask = updated;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("contextMenuHiddenMask", QVariant::fromValue(qulonglong(_contextMenuHiddenMask)));
+		_contextMenuHiddenChanges.fire_copy(_contextMenuHiddenMask);
+	}
+}
+
+int Settings::hiddenTextActionsCount() const {
+	constexpr ContextMenuFlag kTextFlags[] = {
+		ContextMenuFlag::TextUndo,
+		ContextMenuFlag::TextRedo,
+		ContextMenuFlag::TextCut,
+		ContextMenuFlag::TextCopy,
+		ContextMenuFlag::TextPaste,
+		ContextMenuFlag::TextDelete,
+		ContextMenuFlag::TextSelectAll,
+	};
+	int count = 0;
+	for (const auto f : kTextFlags) {
+		if (contextMenuHidden(f)) {
+			++count;
+		}
+	}
+	return count;
+}
+
+rpl::producer<uint64> Settings::contextMenuHiddenChanges() const {
+	return _contextMenuHiddenChanges.events();
+}
+
+bool Settings::promoteFormattingMenu() const {
+	return _promoteFormattingMenu;
+}
+
+void Settings::setPromoteFormattingMenu(bool enabled) {
+	if (_promoteFormattingMenu != enabled) {
+		_promoteFormattingMenu = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("promoteFormattingMenu", enabled);
+		_promoteFormattingMenuChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::promoteFormattingMenuChanges() const {
+	return _promoteFormattingMenuChanges.events();
+}
+
+bool Settings::showGhostModeInMenu() const {
+	return _showGhostModeInMenu;
+}
+
+void Settings::setShowGhostModeInMenu(bool enabled) {
+	if (_showGhostModeInMenu != enabled) {
+		_showGhostModeInMenu = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("showGhostModeInMenu", enabled);
+		_showGhostModeInMenuChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::showGhostModeInMenuChanges() const {
+	return _showGhostModeInMenuChanges.events();
+}
+
+bool Settings::showStreamerModeInMenu() const {
+	return _showStreamerModeInMenu;
+}
+
+void Settings::setShowStreamerModeInMenu(bool enabled) {
+	if (_showStreamerModeInMenu != enabled) {
+		_showStreamerModeInMenu = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("showStreamerModeInMenu", enabled);
+		_showStreamerModeInMenuChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::showStreamerModeInMenuChanges() const {
+	return _showStreamerModeInMenuChanges.events();
+}
+
+bool Settings::isAllGhostModeEnabled() const {
+	return _ghostHideOnline
+		&& _ghostMarkRead
+		&& _ghostHideStoriesView
+		&& _hideTypingStatus;
+}
+
+void Settings::setAllGhostMode(bool enabled) {
+	setGhostHideOnline(enabled);
+	setGhostMarkRead(enabled);
+	setGhostHideStoriesView(enabled);
+	setHideTypingStatus(enabled);
+	setGhostMode(enabled);
+}
+
+bool Settings::replyPrivatelyEnabled() const {
+	return _replyPrivatelyEnabled;
+}
+
+void Settings::setReplyPrivatelyEnabled(bool enabled) {
+	if (_replyPrivatelyEnabled != enabled) {
+		_replyPrivatelyEnabled = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("replyPrivatelyEnabled", enabled);
+		_replyPrivatelyEnabledChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::replyPrivatelyEnabledChanges() const {
+	return _replyPrivatelyEnabledChanges.events();
+}
+
+bool Settings::showChannelForwards() const {
+	return _showChannelForwards;
+}
+
+void Settings::setShowChannelForwards(bool enabled) {
+	if (_showChannelForwards != enabled) {
+		_showChannelForwards = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("showChannelForwards", enabled);
+		_showChannelForwardsChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::showChannelForwardsChanges() const {
+	return _showChannelForwardsChanges.events();
+}
+
+bool Settings::recentReadPostsEnabled() const {
+	return _recentReadPostsEnabled;
+}
+
+void Settings::setRecentReadPostsEnabled(bool enabled) {
+	if (_recentReadPostsEnabled != enabled) {
+		_recentReadPostsEnabled = enabled;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("recentReadPostsEnabled", enabled);
+		_recentReadPostsEnabledChanges.fire_copy(enabled);
+	}
+}
+
+rpl::producer<bool> Settings::recentReadPostsEnabledChanges() const {
+	return _recentReadPostsEnabledChanges.events();
+}
+
+int Settings::recentReadPostsRetentionHours() const {
+	return _recentReadPostsRetentionHours;
+}
+
+void Settings::setRecentReadPostsRetentionHours(int hours) {
+	if (hours != 24 && hours != 72 && hours != 168) {
+		hours = 168;
+	}
+	if (_recentReadPostsRetentionHours != hours) {
+		_recentReadPostsRetentionHours = hours;
+		QSettings s("MakuGram", "MakuGram");
+		s.setValue("recentReadPostsRetentionHours", hours);
+		_recentReadPostsRetentionHoursChanges.fire_copy(hours);
+	}
+}
+
+rpl::producer<int> Settings::recentReadPostsRetentionHoursChanges() const {
+	return _recentReadPostsRetentionHoursChanges.events();
 }
 
 void BlurImageStrong(QImage &image) {

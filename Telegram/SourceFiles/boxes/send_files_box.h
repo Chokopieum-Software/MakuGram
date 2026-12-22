@@ -241,6 +241,7 @@ private:
 	void applyBlockChanges();
 	void toggleSpoilers(bool enabled);
 	void setSendLargePhotos(bool enabled);
+	void setExpandedWindow(bool expanded);
 	void changePrice();
 
 	[[nodiscard]] bool hasPrice() const;
@@ -347,6 +348,7 @@ private:
 	bool _stashed = false;
 	bool _textTaken = false;
 	bool _invertCaption = false;
+	bool _expandedWindow = false;
 
 	const object_ptr<Ui::InputField> _caption;
 	std::unique_ptr<ChatHelpers::FieldAutocomplete> _autocomplete;

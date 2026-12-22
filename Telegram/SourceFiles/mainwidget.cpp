@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "mainwidget.h"
 
+#include "makugram/makugram_chat_grid.h"
 #include "api/api_news_feed.h"
 #include "api/api_updates.h"
 #include "api/api_views.h"
@@ -375,6 +376,13 @@ MainWidget::MainWidget(
 		) | filter(false) | rpl::to_empty,
 		_controller->columns().thirdColumnWidthChanges() | rpl::to_empty
 	) | rpl::on_next([=] {
+		updateControlsGeometry();
+	}, lifetime());
+
+	MakuGram::ChatGrid::Changes() | rpl::on_next([=] {
+		_a_dialogsWidth.stop();
+		_controller->updateColumnLayout();
+		refreshResizeAreas();
 		updateControlsGeometry();
 	}, lifetime());
 
@@ -3073,6 +3081,15 @@ void MainWidget::ensureFirstColumnResizeAreaCreated() {
 	}
 	auto moveLeftCallback = [=](int globalLeft) {
 		const auto newWidth = globalLeft - mapToGlobal(QPoint(0, 0)).x();
+		if (MakuGram::ChatGrid::IsEnabled()) {
+			const auto maxAllowedW = std::max(
+				MakuGram::ChatGrid::MinColumnWidth(),
+				width() - st::columnMinimalWidthMain);
+			const auto clampedW = std::min(newWidth, maxAllowedW);
+			MakuGram::ChatGrid::SetColumns(
+				MakuGram::ChatGrid::ColumnsForWidth(clampedW));
+			return;
+		}
 		const auto newRatio = (newWidth < st::columnMinimalWidthLeft / 2)
 			? 0.
 			: float64(newWidth) / width();
@@ -3080,7 +3097,7 @@ void MainWidget::ensureFirstColumnResizeAreaCreated() {
 		_controller->columns().updateDialogsWidthRatio(newRatio, nochat);
 	};
 	auto moveFinishedCallback = [=] {
-		if (isOneColumn()) {
+		if (isOneColumn() || MakuGram::ChatGrid::IsEnabled()) {
 			return;
 		}
 		const auto nochat = !_controller->mainSectionShown();
@@ -3440,7 +3457,8 @@ void MainWidget::updateWindowAdaptiveLayout() {
 	auto useSmallColumnWidth = !isOneColumn()
 		&& !dialogsWidthRatio
 		&& !_controller->chatsForceDisplayWide()
-		&& !_firstSection;
+		&& !_firstSection
+		&& !MakuGram::ChatGrid::IsEnabled();
 	_dialogsWidth = !_dialogs
 		? 0
 		: useSmallColumnWidth

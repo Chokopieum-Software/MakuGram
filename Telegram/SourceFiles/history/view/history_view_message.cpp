@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "makugram/makugram_settings.h"
 #include "makugram/makugram_details.h"
 #include "makugram/makugram_lang.h"
+#include "makugram/makugram_recent_posts.h"
 
 #include "api/api_suggest_post.h"
 #include "api/api_transcribes.h"
@@ -3991,6 +3992,9 @@ bool Message::hasFromPhoto() const {
 	if (isHidden()) {
 		return false;
 	}
+	if (MakuGram::RecentPosts::IsRecentPostsDelegate(delegate())) {
+		return true;
+	}
 	switch (context()) {
 	case Context::AdminLog:
 		return true;
@@ -5924,6 +5928,9 @@ bool Message::allowTextSelectionByHandler(
 }
 
 bool Message::hasFromName() const {
+	if (MakuGram::RecentPosts::IsRecentPostsDelegate(delegate())) {
+		return true;
+	}
 	switch (context()) {
 	case Context::AdminLog:
 	case Context::WelcomeMessages:
@@ -5983,7 +5990,8 @@ bool Message::displayForwardedFrom() const {
 }
 
 bool Message::hasOutLayout() const {
-	if (context() == Context::WelcomeMessages) {
+	if (context() == Context::WelcomeMessages
+		|| MakuGram::RecentPosts::IsRecentPostsDelegate(delegate())) {
 		return false;
 	}
 	const auto item = data();
@@ -6073,7 +6081,7 @@ int Message::minWidthForMedia() const {
 		accumulate_max(result, std::min(fromNameMaxWidth(), limit));
 	}
 	const auto views = data()->Get<HistoryMessageViews>();
-	if (data()->repliesAreComments() && !views->replies.text.isEmpty()) {
+	if (hasCommentsButton() && data()->repliesAreComments() && !views->replies.text.isEmpty()) {
 		const auto limit = HistoryMessageViews::kMaxRecentRepliers;
 		const auto single = st::historyCommentsUserpics.size;
 		const auto shift = st::historyCommentsUserpics.shift;
@@ -6087,7 +6095,7 @@ int Message::minWidthForMedia() const {
 			+ st::mediaUnreadSkip
 			+ st::mediaUnreadSize;
 		accumulate_max(result, added + views->replies.textWidth);
-	} else if (data()->externalReply()) {
+	} else if (hasCommentsButton() && data()->externalReply()) {
 		const auto added = st::historyCommentsIn.width()
 			+ st::historyCommentsSkipLeft
 			+ st::historyCommentsSkipRight
@@ -6134,6 +6142,7 @@ bool Message::displayFastReply() const {
 bool Message::displayRightActionComments() const {
 	return !isPinnedContext()
 		&& (context() != Context::SavedSublist)
+		&& !MakuGram::RecentPosts::IsRecentPostsDelegate(delegate())
 		&& data()->repliesAreComments()
 		&& media()
 		&& media()->isDisplayed()
@@ -6551,8 +6560,7 @@ auto Message::countRichPageBubbleEdges() const
 		|| Has<FakeBotAboutTop>()
 		|| (mediaDisplayed && _invertMedia);
 	const auto somethingBelow = (_reactions && embedReactionsInBubble())
-		|| item->repliesAreComments()
-		|| item->externalReply()
+		|| hasCommentsButton()
 		|| (_viewButton != nullptr)
 		|| factcheckBlock()
 		|| logEntryOriginal()

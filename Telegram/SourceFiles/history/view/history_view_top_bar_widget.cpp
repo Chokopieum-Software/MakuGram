@@ -33,6 +33,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_stories.h"
 #include "data/data_user.h"
 #include "dialogs/dialogs_main_list.h"
+#include "history/admin_log/history_admin_log_section.h"
 #include "history/view/history_view_send_action.h"
 #include "history/history.h"
 #include "info/profile/info_profile_values.h"
@@ -72,12 +73,36 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_chat.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_info.h"
+#include "styles/style_menu_icons.h"
 #include "styles/style_window.h"
 
 #include <QtGui/QWindow>
 
 namespace HistoryView {
 namespace {
+
+class TopBarAdminLogButton final : public Ui::IconButton {
+public:
+	explicit TopBarAdminLogButton(QWidget *parent)
+	: Ui::IconButton(parent, st::topBarInfo) {
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		paintRipple(p, st::topBarInfo.rippleAreaPosition);
+		const auto over = isOver() || isDown();
+		const auto area = QRect(
+			st::topBarInfo.rippleAreaPosition,
+			QSize(
+				st::topBarInfo.rippleAreaSize,
+				st::topBarInfo.rippleAreaSize));
+		st::menuIconGroupLog.paintInCenter(
+			p,
+			area,
+			over ? st::menuIconFgOver->c : st::menuIconFg->c);
+	}
+};
 
 constexpr auto kEmojiInteractionSeenDuration = 3 * crl::time(1000);
 
@@ -132,6 +157,7 @@ TopBarWidget::TopBarWidget(
 , _groupCall(this, st::topBarGroupCall)
 , _search(this, st::topBarSearch)
 , _infoToggle(this, st::topBarInfo)
+, _adminLog(object_ptr<TopBarAdminLogButton>(this))
 , _menuToggle(this, st::topBarMenuToggle)
 , _titlePeerText(st::windowMinWidth / 3)
 , _onlineUpdater([=] { updateOnlineDisplay(); }) {
@@ -168,6 +194,22 @@ TopBarWidget::TopBarWidget(
 	_menuToggle->addClickHandler([=](auto) { showPeerMenu(); });
 	_menuToggle->setAcceptBoth(true, true);
 	_infoToggle->setClickedCallback([=] { toggleInfoSection(); });
+	_adminLog->setAccessibleName(tr::lng_manage_peer_recent_actions(tr::now));
+	_adminLog->setClickedCallback([=] {
+		InvokeQueued(_adminLog.data(), [=] {
+			if (const auto peer = _activeChat.key.peer()) {
+				if (const auto channel = peer->asChannel()) {
+					_controller->showSection(
+						std::make_shared<AdminLog::SectionMemento>(channel));
+				}
+			}
+		});
+	});
+	MakuGram::Settings::instance().showAdminLogButtonInTopBarChanges(
+	) | rpl::on_next([=] {
+		updateControlsVisibility();
+		updateControlsGeometry();
+	}, lifetime());
 	_back->setAcceptBoth();
 	_back->addClickHandler([=](Qt::MouseButton) {
 		InvokeQueued(_back.data(), [=] { backClicked(); });
@@ -1349,6 +1391,10 @@ void TopBarWidget::updateControlsGeometry() {
 	} else {
 		_rightTaken += _menuToggle->width() + st::topBarSkip;
 	}
+	_adminLog->moveToRight(_rightTaken, otherButtonsTop);
+	if (!_adminLog->isHidden()) {
+		_rightTaken += _adminLog->width();
+	}
 	_infoToggle->moveToRight(_rightTaken, otherButtonsTop);
 	if (!_infoToggle->isHidden()) {
 		_infoToggle->moveToRight(_rightTaken, otherButtonsTop);
@@ -1473,6 +1519,19 @@ void TopBarWidget::updateControlsVisibility() {
 		&& !_chooseForReportReason
 		&& (_narrowRatio < 1.
 			|| (rootChatsListBar() && _activeChat.key.folder())));
+	const auto hasAdminLog = (section == Section::History)
+		&& MakuGram::Settings::instance().showAdminLogButtonInTopBar()
+		&& !_chooseForReportReason
+		&& (_narrowRatio < 1.)
+		&& [&] {
+			if (const auto peer = _activeChat.key.peer()) {
+				if (const auto channel = peer->asChannel()) {
+					return channel->hasAdminRights() || channel->amCreator();
+				}
+			}
+			return false;
+		}();
+	_adminLog->setVisible(hasAdminLog);
 	_infoToggle->setVisible(hasInfo
 		&& !isOneColumn
 		&& _controller->canShowThirdSection()

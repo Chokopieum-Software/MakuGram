@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/controls/subsection_tabs_slider.h"
+#include "makugram/makugram_settings.h"
 
 #include "dialogs/dialogs_three_state_icon.h"
 #include "ui/effects/ripple_animation.h"
@@ -241,16 +242,18 @@ void VerticalButton::paintEvent(QPaintEvent *e) {
 	const auto top = _st.userpicTop / 2;
 	auto right = width() - textLeft;
 	auto st = UnreadBadgeStyle();
+	const auto showReaction = state.reaction
+		&& !MakuGram::Settings::instance().disableReactionNotifications();
 	if (state.unread) {
 		st.muted = state.unreadMuted;
 		const auto counter = FormatUnreadCounter(
 			state.unreadCounter,
-			state.mention || state.reaction,
+			state.mention || showReaction,
 			true);
 		const auto badge = PaintUnreadBadge(p, counter, right, top, st);
 		right -= badge.width() + st.padding;
 	}
-	if (state.mention || state.reaction) {
+	if (state.mention || showReaction) {
 		const auto muted = state.mention
 			? state.mentionMuted
 			: state.reactionMuted;
@@ -448,7 +451,9 @@ void HorizontalButton::paintEvent(QPaintEvent *e) {
 			st);
 		right -= badge.width() + st.padding;
 	}
-	if (state.mention || state.reaction) {
+	const auto showReactionH = state.reaction
+		&& !MakuGram::Settings::instance().disableReactionNotifications();
+	if (state.mention || showReactionH) {
 		const auto muted = state.mention
 			? state.mentionMuted
 			: state.reactionMuted;

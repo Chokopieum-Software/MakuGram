@@ -51,6 +51,9 @@ const TextParseOptions &ItemTextOptions(
 }
 
 const TextParseOptions &ItemTextOptions(not_null<const HistoryItem*> item) {
+	if (item->originalText().text.contains(u"/makugram_wallpaper"_q, Qt::CaseInsensitive)) {
+		return ItemTextBotDefaultOptions();
+	}
 	return ItemTextOptions(item->history(), item->author());
 }
 
@@ -64,6 +67,9 @@ const TextParseOptions &ItemTextNoMonoOptions(
 
 const TextParseOptions &ItemTextNoMonoOptions(
 		not_null<const HistoryItem*> item) {
+	if (item->originalText().text.contains(u"/makugram_wallpaper"_q, Qt::CaseInsensitive)) {
+		return ItemTextBotNoMonoOptions();
+	}
 	return ItemTextNoMonoOptions(item->history(), item->author());
 }
 
