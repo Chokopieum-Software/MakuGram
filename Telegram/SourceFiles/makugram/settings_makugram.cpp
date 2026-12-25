@@ -3148,6 +3148,22 @@ void ShowContextMenuBox(not_null<Window::SessionController*> controller) {
 		addFlagCheckbox(F::LeftAddToFolder, QString::fromUtf8("Добавить в папку"), u"Add to folder"_q);
 		addFlagCheckbox(F::LeftBlock, QString::fromUtf8("Заблокировать"), u"Block user"_q);
 		addFlagCheckbox(F::LeftClearHistory, QString::fromUtf8("Очистить историю"), u"Clear history"_q);
+		{
+			const auto cb = box->addRow(
+				object_ptr<Ui::Checkbox>(
+					box,
+					Tr::Get(QString::fromUtf8("Выбрать чаты"), u"Select chats"_q),
+					MakuGram::ChatGrid::HideLeftSelectChats(),
+					st::defaultBoxCheckbox),
+				style::margins(
+					st::boxRowPadding.left(),
+					0,
+					st::boxRowPadding.right(),
+					style::ConvertScale(8)));
+			cb->checkedChanges() | rpl::on_next([=](bool checked) {
+				MakuGram::ChatGrid::SetHideLeftSelectChats(checked);
+			}, cb->lifetime());
+		}
 
 		addSectionHeader(QString::fromUtf8("У каналов и чатов на троеточие сверху"), u"Top three-dots menu in channels & chats"_q, style::ConvertScale(10));
 		addFlagCheckbox(F::TopStoriesArchive, QString::fromUtf8("Архив историй"), u"Stories archive"_q);
@@ -3167,13 +3183,13 @@ void ShowContextMenuBox(not_null<Window::SessionController*> controller) {
 					anim::type::normal);
 			}
 		};
-		addFlagCheckbox(F::TextUndo, QString::fromUtf8("Отменить"), u"Undo"_q, updatePromoteVisibility);
-		addFlagCheckbox(F::TextRedo, QString::fromUtf8("Повторить"), u"Redo"_q, updatePromoteVisibility);
-		addFlagCheckbox(F::TextCut, QString::fromUtf8("Вырезать"), u"Cut"_q, updatePromoteVisibility);
-		addFlagCheckbox(F::TextCopy, QString::fromUtf8("Копировать"), u"Copy"_q, updatePromoteVisibility);
-		addFlagCheckbox(F::TextPaste, QString::fromUtf8("Вставить"), u"Paste"_q, updatePromoteVisibility);
-		addFlagCheckbox(F::TextDelete, QString::fromUtf8("Удалить"), u"Delete"_q, updatePromoteVisibility);
-		addFlagCheckbox(F::TextSelectAll, QString::fromUtf8("Выбрать всё"), u"Select all"_q, updatePromoteVisibility);
+		addFlagCheckbox(F::TextUndo, QString::fromUtf8("Отменить (Ctrl + Z)"), u"Undo (Ctrl + Z)"_q, updatePromoteVisibility);
+		addFlagCheckbox(F::TextRedo, QString::fromUtf8("Повторить (Ctrl + Y)"), u"Redo (Ctrl + Y)"_q, updatePromoteVisibility);
+		addFlagCheckbox(F::TextCut, QString::fromUtf8("Вырезать (Ctrl + X)"), u"Cut (Ctrl + X)"_q, updatePromoteVisibility);
+		addFlagCheckbox(F::TextCopy, QString::fromUtf8("Копировать (Ctrl + C)"), u"Copy (Ctrl + C)"_q, updatePromoteVisibility);
+		addFlagCheckbox(F::TextPaste, QString::fromUtf8("Вставить (Ctrl + V)"), u"Paste (Ctrl + V)"_q, updatePromoteVisibility);
+		addFlagCheckbox(F::TextDelete, QString::fromUtf8("Удалить (Backspace)"), u"Delete (Backspace)"_q, updatePromoteVisibility);
+		addFlagCheckbox(F::TextSelectAll, QString::fromUtf8("Выбрать всё (Ctrl + A)"), u"Select all (Ctrl + A)"_q, updatePromoteVisibility);
 
 		const auto promoteWrap = box->addRow(
 			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(

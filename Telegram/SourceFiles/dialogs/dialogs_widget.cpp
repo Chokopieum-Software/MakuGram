@@ -2111,7 +2111,9 @@ void Widget::updateControlsVisibility(bool fast) {
 	for (const auto &suggestions : _hidingSuggestions) {
 		suggestions->setVisible(!_showAnimation);
 	}
-	_scroll->setVisible(!suggestionsCoverList() && _hidingSuggestions.empty());
+	if (!_chatGrid || !MakuGram::ChatGrid::IsEnabled() || _layout != Layout::Main) {
+		_scroll->setVisible(!suggestionsCoverList() && _hidingSuggestions.empty());
+	}
 	updateChatGridState();
 	updateStoriesVisibility(fast
 		? anim::type::instant
@@ -2333,7 +2335,10 @@ void Widget::updateSuggestions(anim::type animated) {
 			stopWidthAnimation();
 			storiesExplicitCollapse();
 			updateControlsVisibility();
-			_scroll->show();
+			if (!_chatGrid || !MakuGram::ChatGrid::IsEnabled() || _layout != Layout::Main) {
+				_scroll->show();
+			}
+			updateChatGridState();
 			if (wasTabsOnly) {
 				updateControlsGeometry();
 			}
@@ -2344,7 +2349,10 @@ void Widget::updateSuggestions(anim::type animated) {
 		_hidingSuggestions.clear();
 		stopWidthAnimation();
 		updateControlsVisibility();
-		_scroll->show();
+		if (!_chatGrid || !MakuGram::ChatGrid::IsEnabled() || _layout != Layout::Main) {
+			_scroll->show();
+		}
+		updateChatGridState();
 	} else if (suggest && !_suggestions) {
 		_hidingSuggestions.clear();
 		const auto tabsOnly = (_inner->state() != WidgetState::Default);
@@ -2797,7 +2805,8 @@ void Widget::showSearchInTopBar(anim::type animated) {
 	if (!_subsectionTopBar) {
 		if (_layout == Layout::Main
 			&& MakuGram::ChatGrid::IsEnabled()
-			&& MakuGram::ChatGrid::Columns() <= 3
+			&& MakuGram::ChatGrid::EffectiveColumns() <= 3
+			&& !searchInPeer()
 			&& !usesSubsectionTopBar()) {
 			MakuGram::ChatGrid::ShowQuickSearchBox(controller());
 			return;
@@ -3056,6 +3065,42 @@ QPixmap Widget::grabNonNarrowScrollFrame() {
 	auto scrollGeometry = _scroll->geometry();
 	const auto top = _searchControls->y() + _searchControls->height();
 	const auto skip = scrollGeometry.y() - top;
+	const auto useGridFrame = (_layout == Layout::Main)
+		&& MakuGram::ChatGrid::IsEnabled()
+		&& _chatGrid
+		&& !_openedForum
+		&& !_openedCommunity
+		&& !_inner->selecting()
+		&& _searchState.query.isEmpty()
+		&& !searchInPeer();
+	if (useGridFrame) {
+		const auto grabSize = QSize(
+			scrollGeometry.width(),
+			skip + scrollGeometry.height());
+		auto image = QImage(
+			grabSize * style::DevicePixelRatio(),
+			QImage::Format_ARGB32_Premultiplied);
+		image.setDevicePixelRatio(style::DevicePixelRatio());
+		image.fill(Qt::transparent);
+		{
+			QPainter p(&image);
+			Ui::RenderWidget(
+				p,
+				this,
+				QPoint(),
+				QRect(0, top, scrollGeometry.width(), skip));
+			if (_chatFilters) {
+				Ui::RenderWidget(
+					p,
+					_chatFilters,
+					QPoint(0, skip - _chatFilters->height()));
+			}
+			_chatGrid->setGeometry(scrollGeometry);
+			Ui::SendPendingMoveResizeEvents(_chatGrid);
+			Ui::RenderWidget(p, _chatGrid, QPoint(0, skip));
+		}
+		return Ui::PixmapFromImage(std::move(image));
+	}
 	auto wideGeometry = QRect(
 		scrollGeometry.x(),
 		scrollGeometry.y(),
@@ -3120,7 +3165,9 @@ void Widget::startWidthAnimation() {
 void Widget::stopWidthAnimation() {
 	_widthAnimationCache = QPixmap();
 	if (!_showAnimation) {
-		_scroll->setVisible(!suggestionsCoverList());
+		if (!_chatGrid || !MakuGram::ChatGrid::IsEnabled() || _layout != Layout::Main) {
+			_scroll->setVisible(!suggestionsCoverList());
+		}
 		updateChatGridState();
 		if (_frozenAccountBar) {
 			_frozenAccountBar->setVisible(!suggestionsCoverList());
@@ -3663,13 +3710,6 @@ void Widget::searchMessages(SearchState state) {
 			_subsectionTopBar->toggleSearch(true, anim::type::normal);
 		}
 	} else {
-		if (_layout == Layout::Main
-			&& MakuGram::ChatGrid::IsEnabled()
-			&& MakuGram::ChatGrid::Columns() <= 3
-			&& !usesSubsectionTopBar()) {
-			MakuGram::ChatGrid::ShowQuickSearchBox(controller());
-			return;
-		}
 		_search->show();
 		_search->setFocus();
 	}
@@ -4747,6 +4787,9 @@ bool Widget::applySearchState(SearchState state) {
 		_subsectionTopBar->toggleSearch(true, anim::type::normal);
 	}
 	updateForceDisplayWide();
+	if (_layout == Layout::Main && MakuGram::ChatGrid::IsEnabled()) {
+		MakuGram::ChatGrid::SetTemporaryMinColumns(searchInPeer() ? 5 : 0);
+	}
 	applySearchUpdate();
 	return true;
 }
@@ -4913,7 +4956,7 @@ void Widget::updateTopBarActionsVisibility(anim::type animated) {
 	}
 	const auto hideSearchForGrid = (_layout == Layout::Main)
 		&& MakuGram::ChatGrid::IsEnabled()
-		&& (MakuGram::ChatGrid::Columns() <= 3)
+		&& (MakuGram::ChatGrid::EffectiveColumns() <= 3)
 		&& !usesSubsectionTopBar()
 		&& !_searchHasFocus
 		&& _searchState.query.isEmpty()
@@ -5015,7 +5058,7 @@ void Widget::updateControlsGeometry() {
 	const auto tileGridActive = (_layout == Layout::Main)
 		&& MakuGram::ChatGrid::IsEnabled();
 	const auto hideSearchForGrid = tileGridActive
-		&& (MakuGram::ChatGrid::Columns() <= 3)
+		&& (MakuGram::ChatGrid::EffectiveColumns() <= 3)
 		&& !usesSubsectionTopBar()
 		&& !_searchHasFocus
 		&& _searchState.query.isEmpty()
@@ -5735,6 +5778,9 @@ bool Widget::cancelSearch(CancelSearchOptions options) {
 }
 
 Widget::~Widget() {
+	if (_layout == Layout::Main) {
+		MakuGram::ChatGrid::SetTemporaryMinColumns(0);
+	}
 	cancelSearchRequest();
 
 	// Destructor may hide the bar and attempt to double-destroy it.

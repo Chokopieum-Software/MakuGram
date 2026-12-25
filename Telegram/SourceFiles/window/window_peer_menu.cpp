@@ -785,6 +785,27 @@ void Filler::addTogglePin() {
 				MakuGram::ChatGrid::ShowChatGridConfigBox(controller);
 			},
 			&st::menuIconPin);
+		const auto accountId = controller->session().userId().bare;
+		const auto peerIdVal = _thread->peer()->id.value;
+		if (!MakuGram::ChatGrid::IsFavoritePeer(accountId, peerIdVal)) {
+			_addAction(
+				MakuGram::Tr::Get(
+					QString::fromUtf8("Закрепить плитку"),
+					u"Pin tile"_q),
+				[=] {
+					MakuGram::ChatGrid::AddFavoritePeer(accountId, peerIdVal);
+				},
+				&st::menuIconAbove);
+		} else {
+			_addAction(
+				MakuGram::Tr::Get(
+					QString::fromUtf8("Открепить плитку"),
+					u"Unpin tile"_q),
+				[=] {
+					MakuGram::ChatGrid::RemoveFavoritePeer(accountId, peerIdVal);
+				},
+				&st::menuIconBelow);
+		}
 		return;
 	}
 	const auto pinText = [=] {
@@ -2503,7 +2524,9 @@ void Filler::fillContextMenuActions(Fn<void()> selectChat) {
 	addBanFromChannel();
 	addClearHistory();
 	addMassDeleteMyMessages();
-	if (selectChat) {
+	if (selectChat
+		&& ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+			|| !MakuGram::ChatGrid::HideLeftSelectChats())) {
 		_addAction(
 			tr::lng_dialogs_select(tr::now),
 			std::move(selectChat),

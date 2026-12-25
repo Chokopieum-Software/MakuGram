@@ -28,6 +28,8 @@ void SetEnabled(bool enabled, Main::Session *session = nullptr);
 
 [[nodiscard]] int Columns();
 void SetColumns(int columns);
+[[nodiscard]] int EffectiveColumns();
+void SetTemporaryMinColumns(int minColumns);
 
 [[nodiscard]] bool ShowDivider();
 void SetShowDivider(bool show);
@@ -40,6 +42,9 @@ void SetShowTypingInMiniatures(bool enabled);
 void SetHideSavedMessagesButton(bool hidden);
 [[nodiscard]] rpl::producer<bool> HideSavedMessagesButtonChanges();
 
+[[nodiscard]] bool HideLeftSelectChats();
+void SetHideLeftSelectChats(bool hidden);
+
 void PaintTypingDotsBadge(
 	QPainter &p,
 	int avatarX,
@@ -51,6 +56,9 @@ void PaintTypingDotsBadge(
 
 [[nodiscard]] std::vector<quint64> FavoritePeers(quint64 accountUserId);
 void SetFavoritePeers(quint64 accountUserId, const std::vector<quint64> &peers);
+[[nodiscard]] bool IsFavoritePeer(quint64 accountUserId, quint64 peerId);
+void AddFavoritePeer(quint64 accountUserId, quint64 peerId);
+void RemoveFavoritePeer(quint64 accountUserId, quint64 peerId);
 
 [[nodiscard]] rpl::producer<> Changes();
 

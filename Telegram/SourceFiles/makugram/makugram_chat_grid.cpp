@@ -28,6 +28,7 @@
 #include "history/view/history_view_send_action.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
+#include "mainwindow.h"
 #include "mtproto/sender.h"
 #include "ui/empty_userpic.h"
 #include "ui/layers/generic_box.h"
@@ -77,12 +78,16 @@ struct GridSettingsState {
 	bool loaded = false;
 	bool enabled = false;
 	int columns = 4;
+	int tempMinColumns = 0;
 	bool showDivider = true;
-	bool showTypingInMiniatures = false;
+	bool showTypingInMiniatures = true;
 	bool hideSavedMessagesButton = false;
+	bool hideLeftSelectChats = true;
 	QHash<quint64, std::vector<quint64>> favorites;
 	QHash<quint64, bool> initializedAccounts;
 	QHash<quint64, std::vector<quint64>> quickSearchHistory;
+	QHash<quint64, QHash<quint64, Ui::PeerUserpicView>> avatarCaches;
+	QSet<quint64> hookedAvatarSessions;
 	rpl::event_stream<> changes;
 	rpl::event_stream<bool> typingMiniaturesChanges;
 	rpl::event_stream<bool> hideSavedMessagesChanges;
@@ -106,8 +111,9 @@ void EnsureLoaded() {
 		kMinColumns,
 		kMaxColumns);
 	st.showDivider = qs.value(u"chatGridShowDivider"_q, true).toBool();
-	st.showTypingInMiniatures = qs.value(u"showTypingInMiniatures"_q, false).toBool();
+	st.showTypingInMiniatures = qs.value(u"showTypingInMiniatures"_q, true).toBool();
 	st.hideSavedMessagesButton = qs.value(u"hideSavedMessagesButton"_q, false).toBool();
+	st.hideLeftSelectChats = qs.value(u"hideLeftSelectChats"_q, true).toBool();
 }
 
 std::vector<quint64> &EnsureAccountFavorites(quint64 accountUserId) {
@@ -213,6 +219,77 @@ void RemoveQuickSearchHistoryItem(quint64 accountUserId, quint64 peerId) {
 	list.erase(std::remove(list.begin(), list.end(), peerId), list.end());
 	if (list.size() != before) {
 		PersistQuickSearchHistory(accountUserId, list);
+	}
+}
+
+QHash<quint64, Ui::PeerUserpicView> &EnsureAccountAvatarCache(not_null<Main::Session*> session) {
+	auto &st = State();
+	const auto accountId = session->userId().bare;
+	if (!st.hookedAvatarSessions.contains(accountId)) {
+		st.hookedAvatarSessions.insert(accountId);
+		session->lifetime().add([accountId] {
+			auto &s = State();
+			s.avatarCaches.remove(accountId);
+			s.hookedAvatarSessions.remove(accountId);
+		});
+	}
+	return st.avatarCaches[accountId];
+}
+
+void WarmPeerAvatar(
+		QHash<quint64, Ui::PeerUserpicView> &cache,
+		not_null<PeerData*> peer) {
+	if (peer->isSelf() || peer->isRepliesChat()) {
+		return;
+	}
+	peer->loadUserpic();
+	auto &view = cache[peer->id.value];
+	(void)peer->userpicCloudImage(view);
+}
+
+void PrefetchAccountAvatars(not_null<Main::Session*> session) {
+	auto &cache = EnsureAccountAvatarCache(session);
+	const auto accountId = session->userId().bare;
+	QSet<quint64> touched;
+
+	const auto warmPeer = [&](PeerData *peer) {
+		if (!peer) {
+			return;
+		}
+		const auto pid = peer->id.value;
+		if (touched.contains(pid)) {
+			return;
+		}
+		touched.insert(pid);
+		WarmPeerAvatar(cache, peer);
+	};
+
+	const auto warmList = [&](Dialogs::MainList *list, int limit) {
+		if (!list) {
+			return;
+		}
+		int count = 0;
+		for (const auto &row : list->indexed()->all()) {
+			if (const auto h = row->key().history()) {
+				warmPeer(h->peer.get());
+				if (++count >= limit) {
+					break;
+				}
+			}
+		}
+	};
+
+	for (const auto pid : EnsureAccountFavorites(accountId)) {
+		warmPeer(session->data().peerLoaded(PeerId(pid)));
+	}
+	warmList(session->data().chatsList().get(), 180);
+	if (const auto archive = session->data().folderLoaded(Data::Folder::kId)) {
+		warmList(archive->chatsList().get(), 120);
+	}
+	for (const auto &filter : session->data().chatsFilters().list()) {
+		if (filter.id() != 0) {
+			warmList(session->data().chatsFilters().chatsList(filter.id()).get(), 120);
+		}
 	}
 }
 
@@ -763,6 +840,9 @@ void SetEnabled(bool enabled, Main::Session *session) {
 	}
 	if (st.enabled != enabled) {
 		st.enabled = enabled;
+		if (!enabled) {
+			st.tempMinColumns = 0;
+		}
 		QSettings qs(u"MakuGram"_q, u"MakuGram"_q);
 		qs.setValue(u"chatGridEnabled"_q, enabled);
 		st.changes.fire({});
@@ -785,6 +865,27 @@ void SetColumns(int columns) {
 		QSettings qs(u"MakuGram"_q, u"MakuGram"_q);
 		qs.setValue(u"chatGridColumns"_q, clamped);
 		st.changes.fire({});
+	}
+}
+
+int EffectiveColumns() {
+	EnsureLoaded();
+	const auto &st = State();
+	return std::clamp(std::max(st.columns, st.tempMinColumns), kMinColumns, kMaxColumns);
+}
+
+void SetTemporaryMinColumns(int minColumns) {
+	EnsureLoaded();
+	auto &st = State();
+	const auto clamped = (minColumns > 0)
+		? std::clamp(minColumns, kMinColumns, kMaxColumns)
+		: 0;
+	const auto prevEff = EffectiveColumns();
+	if (st.tempMinColumns != clamped) {
+		st.tempMinColumns = clamped;
+		if (EffectiveColumns() != prevEff) {
+			st.changes.fire({});
+		}
 	}
 }
 
@@ -842,6 +943,21 @@ void SetHideSavedMessagesButton(bool hidden) {
 
 rpl::producer<bool> HideSavedMessagesButtonChanges() {
 	return State().hideSavedMessagesChanges.events();
+}
+
+bool HideLeftSelectChats() {
+	EnsureLoaded();
+	return State().hideLeftSelectChats;
+}
+
+void SetHideLeftSelectChats(bool hidden) {
+	EnsureLoaded();
+	auto &st = State();
+	if (st.hideLeftSelectChats != hidden) {
+		st.hideLeftSelectChats = hidden;
+		QSettings qs(u"MakuGram"_q, u"MakuGram"_q);
+		qs.setValue(u"hideLeftSelectChats"_q, hidden);
+	}
 }
 
 void PaintTypingDotsBadge(
@@ -923,6 +1039,41 @@ void SetFavoritePeers(quint64 accountUserId, const std::vector<quint64> &peers) 
 	st.changes.fire({});
 }
 
+bool IsFavoritePeer(quint64 accountUserId, quint64 peerId) {
+	if (!peerId) {
+		return false;
+	}
+	const auto &favs = EnsureAccountFavorites(accountUserId);
+	return std::find(favs.begin(), favs.end(), peerId) != favs.end();
+}
+
+void AddFavoritePeer(quint64 accountUserId, quint64 peerId) {
+	if (!peerId) {
+		return;
+	}
+	auto favs = EnsureAccountFavorites(accountUserId);
+	if (std::find(favs.begin(), favs.end(), peerId) != favs.end()) {
+		return;
+	}
+	if (int(favs.size()) >= kMaxFavorites) {
+		return;
+	}
+	favs.push_back(peerId);
+	SetFavoritePeers(accountUserId, favs);
+}
+
+void RemoveFavoritePeer(quint64 accountUserId, quint64 peerId) {
+	if (!peerId) {
+		return;
+	}
+	auto favs = EnsureAccountFavorites(accountUserId);
+	const auto before = favs.size();
+	favs.erase(std::remove(favs.begin(), favs.end(), peerId), favs.end());
+	if (favs.size() != before) {
+		SetFavoritePeers(accountUserId, favs);
+	}
+}
+
 rpl::producer<> Changes() {
 	return State().changes.events();
 }
@@ -936,7 +1087,7 @@ int MinColumnWidth() {
 }
 
 int DesiredColumnWidth() {
-	return Columns() * CellSize() + style::ConvertScale(12);
+	return EffectiveColumns() * CellSize() + style::ConvertScale(12);
 }
 
 int ColumnsForWidth(int width) {
@@ -1498,8 +1649,14 @@ void ShowChatGridConfigBox(not_null<Window::SessionController*> controller) {
 void ShowQuickSearchBox(not_null<Window::SessionController*> controller) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		const auto boxW = style::ConvertScale(450);
+		const auto winH = controller->widget()->height();
+		const auto fixedBoxH = std::clamp(
+			int(winH * 0.75),
+			style::ConvertScale(380),
+			std::max(style::ConvertScale(380), winH - style::ConvertScale(64)));
 		box->setWidth(boxW);
-		box->setMaxHeight(style::ConvertScale(600));
+		box->setMinHeight(fixedBoxH);
+		box->setMaxHeight(fixedBoxH);
 		box->setTitle(tr::lng_dlg_filter());
 
 		const auto session = &controller->session();
@@ -1643,7 +1800,7 @@ void ShowQuickSearchBox(not_null<Window::SessionController*> controller) {
 						st::defaultSubsectionTitle),
 					style::margins(
 						style::ConvertScale(18),
-						totalRows == 0 ? style::ConvertScale(4) : style::ConvertScale(12),
+						totalRows == 0 ? style::ConvertScale(10) : style::ConvertScale(12),
 						style::ConvertScale(18),
 						style::ConvertScale(4)));
 			};
@@ -1887,7 +2044,8 @@ void ShowQuickSearchBox(not_null<Window::SessionController*> controller) {
 				}
 			}
 
-			if (totalRows == 0 && !sstate->searchingRemote) {
+			const auto remotePending = sstate->searchingRemote || sstate->remoteTimer.isActive();
+			if (totalRows == 0 && !remotePending) {
 				listWrap->add(
 					object_ptr<Ui::FlatLabel>(
 						listWrap,
@@ -1904,7 +2062,10 @@ void ShowQuickSearchBox(not_null<Window::SessionController*> controller) {
 						style::ConvertScale(16),
 						st::boxRowPadding.right(),
 						style::ConvertScale(16)));
-			} else if (sstate->searchingRemote && !q.isEmpty()) {
+			} else if (remotePending && !q.isEmpty()) {
+				const auto vPad = (totalRows == 0)
+					? style::ConvertScale(16)
+					: style::ConvertScale(8);
 				listWrap->add(
 					object_ptr<Ui::FlatLabel>(
 						listWrap,
@@ -1914,9 +2075,9 @@ void ShowQuickSearchBox(not_null<Window::SessionController*> controller) {
 						st::boxDividerLabel),
 					style::margins(
 						st::boxRowPadding.left(),
-						style::ConvertScale(8),
+						vPad,
 						st::boxRowPadding.right(),
-						style::ConvertScale(8)));
+						vPad));
 			}
 		};
 
@@ -2155,14 +2316,20 @@ struct GridWidget::Impl {
 	Ui::RpWidget *canvas = nullptr;
 	std::vector<TileEntry> entries;
 	int favoriteCount = 0;
-	QHash<quint64, Ui::PeerUserpicView> userpicViews;
 	int hoveredIndex = -1;
 	QTimer rebuildTimer;
+	QTimer prefetchTimer;
 	base::unique_qptr<Ui::PopupMenu> menu;
 	bool loadMorePending = false;
-	bool chatPreviewScheduled = false;
 	bool suppressNextClick = false;
 	int pressedIndex = -1;
+	QPoint pressPos;
+	bool dragging = false;
+	int dragIndex = -1;
+	quint64 dragPeerId = 0;
+	bool dragWasFavorite = false;
+	QPoint dragPos;
+	std::vector<quint64> dragFavs;
 
 	Impl(
 		not_null<GridWidget*> host,
@@ -2178,6 +2345,12 @@ struct GridWidget::Impl {
 		rebuildTimer.setInterval(45);
 		QObject::connect(&rebuildTimer, &QTimer::timeout, host, [=] {
 			rebuildNow();
+		});
+
+		prefetchTimer.setSingleShot(true);
+		prefetchTimer.setInterval(200);
+		QObject::connect(&prefetchTimer, &QTimer::timeout, host, [=] {
+			PrefetchAccountAvatars(&controller->session());
 		});
 
 		scroll->scrolls() | rpl::on_next([=] {
@@ -2215,11 +2388,17 @@ struct GridWidget::Impl {
 		session->data().chatsListChanges() | rpl::on_next([=] {
 			loadMorePending = false;
 			scheduleRebuild();
+			schedulePrefetch();
 		}, host->lifetime());
 
 		session->data().chatsListLoadedEvents() | rpl::on_next([=] {
 			loadMorePending = false;
 			scheduleRebuild();
+			schedulePrefetch();
+		}, host->lifetime());
+
+		session->data().chatsFilters().changed() | rpl::on_next([=] {
+			schedulePrefetch();
 		}, host->lifetime());
 
 		session->changes().peerUpdates(
@@ -2227,7 +2406,10 @@ struct GridWidget::Impl {
 			| Data::PeerUpdate::Flag::Name
 			| Data::PeerUpdate::Flag::OnlineStatus
 			| Data::PeerUpdate::Flag::Notifications
-		) | rpl::on_next([=] {
+		) | rpl::on_next([=](const Data::PeerUpdate &update) {
+			if (update.flags & Data::PeerUpdate::Flag::Photo) {
+				WarmPeerAvatar(EnsureAccountAvatarCache(session), update.peer);
+			}
 			canvas->update();
 		}, host->lifetime());
 
@@ -2278,10 +2460,20 @@ struct GridWidget::Impl {
 			canvas->update();
 		}, host->lifetime());
 
+		PrefetchAccountAvatars(session);
 		rebuildNow();
 	}
 
+	void schedulePrefetch() {
+		if (!prefetchTimer.isActive()) {
+			prefetchTimer.start();
+		}
+	}
+
 	void scheduleRebuild() {
+		if (dragging) {
+			return;
+		}
 		if (!rebuildTimer.isActive()) {
 			rebuildTimer.start();
 		}
@@ -2309,7 +2501,7 @@ struct GridWidget::Impl {
 	}
 
 	int activeColumns() const {
-		const auto desired = Columns();
+		const auto desired = EffectiveColumns();
 		if (!scroll) {
 			return desired;
 		}
@@ -2379,15 +2571,13 @@ struct GridWidget::Impl {
 		}
 	}
 
-	void rebuildNow() {
+	void rebuildWithFavorites(const std::vector<quint64> &favsList) {
 		entries.clear();
 		favoriteCount = 0;
 
 		const auto session = &controller->session();
 		const auto accountId = session->userId().bare;
-		if (IsEnabled()) {
-			MaybeImportPinnedForAccount(session, false);
-		}
+		auto &avatarCache = EnsureAccountAvatarCache(session);
 		const auto filterId = folder ? FilterId(0) : controller->activeChatsFilterCurrent();
 		const auto unreadOnly = Settings::instance().unreadOnlyActive();
 		const auto hideArchiveRow = Settings::instance().showArchiveButtonInTopBar();
@@ -2432,8 +2622,7 @@ struct GridWidget::Impl {
 
 		QSet<quint64> addedPeers;
 		if (!inArchive) {
-			const auto favs = FavoritePeers(accountId);
-			for (const auto pid : favs) {
+			for (const auto pid : favsList) {
 				if (filterId != 0 && !listPeerIds.contains(pid)) {
 					continue;
 				}
@@ -2445,7 +2634,7 @@ struct GridWidget::Impl {
 				if (!history || !passesFilters(history)) {
 					continue;
 				}
-				peer->loadUserpic();
+				WarmPeerAvatar(avatarCache, peer);
 				addedPeers.insert(pid);
 				entries.push_back(TileEntry{
 					.history = history,
@@ -2462,7 +2651,7 @@ struct GridWidget::Impl {
 				if (addedPeers.contains(pid) || !passesFilters(h)) {
 					continue;
 				}
-				h->peer->loadUserpic();
+				WarmPeerAvatar(avatarCache, h->peer);
 				addedPeers.insert(pid);
 				entries.push_back(TileEntry{
 					.history = h,
@@ -2490,6 +2679,167 @@ struct GridWidget::Impl {
 		updateCanvasSize();
 	}
 
+	void rebuildNow() {
+		if (dragging) {
+			return;
+		}
+		const auto session = &controller->session();
+		const auto accountId = session->userId().bare;
+		if (IsEnabled()) {
+			MaybeImportPinnedForAccount(session, false);
+		}
+		rebuildWithFavorites(FavoritePeers(accountId));
+	}
+
+	void beginDragFromPressed() {
+		const auto inArchive = (folder != nullptr && folder->id() == Data::Folder::kId);
+		if (inArchive
+			|| pressedIndex < 0
+			|| pressedIndex >= int(entries.size())
+			|| !entries[pressedIndex].history) {
+			return;
+		}
+		const auto accountId = controller->session().userId().bare;
+		dragging = true;
+		suppressNextClick = true;
+		dragIndex = pressedIndex;
+		dragPeerId = entries[pressedIndex].history->peer->id.value;
+		dragWasFavorite = entries[pressedIndex].isFavorite;
+		dragFavs = FavoritePeers(accountId);
+		dragPos = pressPos;
+		canvas->setCursor(Qt::ClosedHandCursor);
+		canvas->update();
+	}
+
+	void updateDragAt(const QPoint &pos) {
+		dragPos = pos;
+		if (scroll) {
+			const auto visY = pos.y() - scroll->scrollTop();
+			const auto edge = style::ConvertScale(36);
+			if (visY < edge && scroll->scrollTop() > 0) {
+				scroll->scrollToY(std::max(0, scroll->scrollTop() - style::ConvertScale(14)));
+			} else if (visY > scroll->height() - edge && scroll->scrollTop() < scroll->scrollTopMax()) {
+				scroll->scrollToY(std::min(scroll->scrollTopMax(), scroll->scrollTop() + style::ConvertScale(14)));
+			}
+		}
+
+		const auto targetIdx = hitTest(pos);
+		const auto cols = activeColumns();
+		const auto cell = CellSize();
+		const auto favZoneBottomY = (favoriteCount > 0)
+			? (ShowDivider()
+				? dividerY()
+				: (style::ConvertScale(4) + ((favoriteCount + cols - 1) / cols) * cell))
+			: (style::ConvertScale(4) + cell);
+		const auto aboveDivider = (favoriteCount > 0) && (pos.y() <= favZoneBottomY);
+		const auto findInFavs = [&](quint64 pid) -> int {
+			for (int i = 0; i < int(dragFavs.size()); ++i) {
+				if (dragFavs[i] == pid) {
+					return i;
+				}
+			}
+			return -1;
+		};
+		const auto syncDragIndex = [&] {
+			dragIndex = -1;
+			for (int i = 0; i < int(entries.size()); ++i) {
+				if (entries[i].history && entries[i].history->peer->id.value == dragPeerId) {
+					dragIndex = i;
+					break;
+				}
+			}
+		};
+
+		if (dragWasFavorite) {
+			if (targetIdx >= 0
+				&& targetIdx < favoriteCount
+				&& targetIdx < int(entries.size())
+				&& entries[targetIdx].history) {
+				const auto targetPid = entries[targetIdx].history->peer->id.value;
+				if (targetPid != dragPeerId) {
+					const auto fromPos = findInFavs(dragPeerId);
+					const auto toPos = findInFavs(targetPid);
+					if (fromPos >= 0 && toPos >= 0 && fromPos != toPos) {
+						dragFavs.erase(dragFavs.begin() + fromPos);
+						dragFavs.insert(dragFavs.begin() + toPos, dragPeerId);
+						rebuildWithFavorites(dragFavs);
+						syncDragIndex();
+					}
+				}
+			} else if (aboveDivider && targetIdx < 0 && favoriteCount > 0) {
+				const auto lastFavIdx = favoriteCount - 1;
+				if (lastFavIdx < int(entries.size()) && entries[lastFavIdx].history) {
+					const auto lastPid = entries[lastFavIdx].history->peer->id.value;
+					if (lastPid != dragPeerId) {
+						const auto fromPos = findInFavs(dragPeerId);
+						const auto toPos = findInFavs(lastPid);
+						if (fromPos >= 0 && toPos >= 0 && fromPos != toPos) {
+							dragFavs.erase(dragFavs.begin() + fromPos);
+							dragFavs.insert(dragFavs.begin() + toPos, dragPeerId);
+							rebuildWithFavorites(dragFavs);
+							syncDragIndex();
+						}
+					}
+				}
+			}
+		} else {
+			const auto canPromote = (int(dragFavs.size()) < kMaxFavorites);
+			if (canPromote
+				&& targetIdx >= 0
+				&& targetIdx < favoriteCount
+				&& targetIdx < int(entries.size())
+				&& entries[targetIdx].history) {
+				const auto targetPid = entries[targetIdx].history->peer->id.value;
+				const auto toPos = findInFavs(targetPid);
+				if (toPos >= 0) {
+					dragFavs.insert(dragFavs.begin() + toPos, dragPeerId);
+					dragWasFavorite = true;
+					rebuildWithFavorites(dragFavs);
+					syncDragIndex();
+				}
+			} else if (canPromote && aboveDivider) {
+				auto insertPos = int(dragFavs.size());
+				if (favoriteCount > 0
+					&& (favoriteCount - 1) < int(entries.size())
+					&& entries[favoriteCount - 1].history) {
+					const auto lastPos = findInFavs(entries[favoriteCount - 1].history->peer->id.value);
+					if (lastPos >= 0) {
+						insertPos = lastPos + 1;
+					}
+				}
+				dragFavs.insert(dragFavs.begin() + insertPos, dragPeerId);
+				dragWasFavorite = true;
+				rebuildWithFavorites(dragFavs);
+				syncDragIndex();
+			} else if (canPromote && favoriteCount == 0 && (pressPos.y() - pos.y()) > style::ConvertScale(24)) {
+				dragFavs.insert(dragFavs.begin(), dragPeerId);
+				dragWasFavorite = true;
+				rebuildWithFavorites(dragFavs);
+				syncDragIndex();
+			}
+		}
+		canvas->update();
+	}
+
+	void finishDrag(bool commit) {
+		if (!dragging) {
+			return;
+		}
+		const auto accountId = controller->session().userId().bare;
+		const auto finalFavs = dragFavs;
+		dragging = false;
+		dragIndex = -1;
+		dragPeerId = 0;
+		dragWasFavorite = false;
+		dragFavs.clear();
+		canvas->setCursor((hoveredIndex >= 0) ? style::cur_pointer : style::cur_default);
+		if (commit && finalFavs != FavoritePeers(accountId)) {
+			SetFavoritePeers(accountId, finalFavs);
+		} else {
+			rebuildNow();
+		}
+	}
+
 	int hitTest(const QPoint &pos) const {
 		for (int i = 0; i < int(entries.size()); ++i) {
 			if (tileRect(i).contains(pos)) {
@@ -2503,6 +2853,7 @@ struct GridWidget::Impl {
 		auto p = QPainter(canvas);
 		p.fillRect(canvas->rect(), st::dialogsBg);
 
+		auto &avatarCache = EnsureAccountAvatarCache(&controller->session());
 		const auto visTop = scroll->scrollTop();
 		const auto visBottom = visTop + scroll->height();
 		const auto activeHistory = controller->activeChatCurrent().history();
@@ -2531,8 +2882,18 @@ struct GridWidget::Impl {
 				continue;
 			}
 			const auto &entry = entries[i];
+			const auto isDraggedSlot = dragging && (i == dragIndex);
 			const auto isActive = (entry.history != nullptr && entry.history == activeHistory);
-			const auto isHovered = (hoveredIndex == i);
+			const auto isHovered = !dragging && (hoveredIndex == i);
+
+			if (isDraggedSlot) {
+				const auto ax = r.x() + (r.width() - photoSize) / 2;
+				const auto ay = r.y() + (r.height() - photoSize) / 2;
+				p.setPen(QPen(st::windowBgActive->c, 2.0, Qt::DashLine));
+				p.setBrush(Qt::NoBrush);
+				p.drawEllipse(QRect(ax + 1, ay + 1, photoSize - 2, photoSize - 2));
+				continue;
+			}
 
 			if (isActive) {
 				p.fillRect(r, st::dialogsBgActive);
@@ -2545,7 +2906,7 @@ struct GridWidget::Impl {
 
 			if (entry.history) {
 				const auto peer = entry.history->peer;
-				auto &view = userpicViews[peer->id.value];
+				auto &view = avatarCache[peer->id.value];
 				PaintPeerAvatar(p, peer, view, ax, ay, canvas->width(), photoSize, peer->id.value);
 
 				const auto badges = entry.history->chatListBadgesState();
@@ -2586,10 +2947,22 @@ struct GridWidget::Impl {
 					}
 				}
 
-				if (hasUnread || hasMention) {
-					const auto countText = hasMention && !hasUnread
-						? u"@"_q
-						: (badges.unreadCounter > 0)
+				if (hasMention) {
+					const auto badgeH = style::ConvertScale(20);
+					const auto badgeW = badgeH;
+					const auto bx = std::min(r.right() - badgeW - style::ConvertScale(2), ax + photoSize - badgeW + style::ConvertScale(6));
+					const auto by = ay + photoSize - badgeH + style::ConvertScale(3);
+					const auto badgeRect = QRect(bx, by, badgeW, badgeH);
+					p.setPen(QPen(tileBgColor, 1.5));
+					p.setBrush(badges.mentionMuted
+						? (isActive ? st::dialogsUnreadBgMutedActive : st::dialogsUnreadBgMuted)
+						: (isActive ? st::dialogsUnreadBgActive : st::dialogsUnreadBg));
+					p.drawEllipse(badgeRect);
+					p.setFont(st::dialogsUnreadFont);
+					p.setPen(isActive ? st::dialogsUnreadFgActive : st::dialogsUnreadFg);
+					p.drawText(badgeRect.adjusted(0, -1, 0, 0), Qt::AlignCenter, u"@"_q);
+				} else if (hasUnread) {
+					const auto countText = (badges.unreadCounter > 0)
 						? (badges.unreadCounter > 999
 							? u"999+"_q
 							: QString::number(badges.unreadCounter))
@@ -2601,7 +2974,7 @@ struct GridWidget::Impl {
 					const auto bx = std::min(r.right() - badgeW - style::ConvertScale(2), ax + photoSize - badgeW + style::ConvertScale(6));
 					const auto by = ay + photoSize - badgeH + style::ConvertScale(3);
 					const auto badgeRect = QRect(bx, by, badgeW, badgeH);
-					p.setPen(QPen(isActive ? st::dialogsBgActive->c : (isHovered ? st::dialogsBgOver->c : st::dialogsBg->c), 1.5));
+					p.setPen(QPen(tileBgColor, 1.5));
 					p.setBrush(badges.unreadMuted
 						? (isActive ? st::dialogsUnreadBgMutedActive : st::dialogsUnreadBgMuted)
 						: (isActive ? st::dialogsUnreadBgActive : st::dialogsUnreadBg));
@@ -2632,39 +3005,63 @@ struct GridWidget::Impl {
 				}
 			}
 		}
+
+		if (dragging && dragPeerId != 0) {
+			if (const auto peer = controller->session().data().peerLoaded(PeerId(dragPeerId))) {
+				const auto dragSize = photoSize + style::ConvertScale(4);
+				const auto dx = dragPos.x() - dragSize / 2;
+				const auto dy = dragPos.y() - dragSize / 2;
+				p.save();
+				p.setOpacity(0.95);
+				auto &view = avatarCache[dragPeerId];
+				PaintPeerAvatar(p, peer, view, dx, dy, canvas->width(), dragSize, dragPeerId);
+				p.setPen(QPen(st::windowBgActive->c, 2.5));
+				p.setBrush(Qt::NoBrush);
+				p.drawEllipse(QRect(dx, dy, dragSize, dragSize));
+				p.restore();
+			}
+		}
 	}
 
 	void handleCanvasEvent(not_null<QEvent*> e) {
 		if (e->type() == QEvent::MouseMove) {
 			const auto me = static_cast<QMouseEvent*>(e.get());
-			const auto idx = hitTest(me->pos());
-			if (chatPreviewScheduled && idx != pressedIndex) {
-				chatPreviewScheduled = false;
-				controller->cancelScheduledPreview();
+			if (dragging) {
+				updateDragAt(me->pos());
+				return;
 			}
+			if (pressedIndex >= 0
+				&& (me->buttons() & Qt::LeftButton)
+				&& (me->pos() - pressPos).manhattanLength() >= style::ConvertScale(6)) {
+				beginDragFromPressed();
+				if (dragging) {
+					updateDragAt(me->pos());
+					return;
+				}
+			}
+			const auto idx = hitTest(me->pos());
 			if (hoveredIndex != idx) {
 				hoveredIndex = idx;
 				canvas->setCursor((idx >= 0) ? style::cur_pointer : style::cur_default);
 				canvas->update();
 			}
 		} else if (e->type() == QEvent::Leave) {
-			if (chatPreviewScheduled) {
-				chatPreviewScheduled = false;
-				controller->cancelScheduledPreview();
-			}
-			if (hoveredIndex != -1) {
-				hoveredIndex = -1;
-				canvas->update();
+			if (!dragging) {
+				if (hoveredIndex != -1) {
+					hoveredIndex = -1;
+					canvas->update();
+				}
 			}
 		} else if (e->type() == QEvent::MouseButtonPress) {
 			const auto me = static_cast<QMouseEvent*>(e.get());
 			if (me->button() == Qt::LeftButton) {
 				const auto idx = hitTest(me->pos());
 				pressedIndex = idx;
+				pressPos = me->pos();
 				suppressNextClick = false;
 				if (idx >= 0 && idx < int(entries.size())) {
 					const auto &entry = entries[idx];
-					if (entry.history) {
+					if (entry.history && (me->modifiers() & Qt::AltModifier)) {
 						const auto row = Dialogs::RowDescriptor(
 							Dialogs::Key(entry.history),
 							FullMsgId());
@@ -2673,25 +3070,19 @@ struct GridWidget::Impl {
 							if (!weakHost) {
 								return;
 							}
-							chatPreviewScheduled = false;
 							if (shown) {
 								suppressNextClick = true;
 								pressedIndex = -1;
 							}
 						};
-						const auto globalPos = me->globalPosition().toPoint();
-						if (me->modifiers() & Qt::AltModifier) {
-							if (controller->showChatPreview(row, cb, nullptr, globalPos)) {
-								suppressNextClick = true;
-								pressedIndex = -1;
-								return;
-							}
-						} else {
-							chatPreviewScheduled = controller->scheduleChatPreview(
+						if (controller->showChatPreview(
 								row,
 								cb,
 								nullptr,
-								globalPos);
+								me->globalPosition().toPoint())) {
+							suppressNextClick = true;
+							pressedIndex = -1;
+							return;
 						}
 					}
 				}
@@ -2699,9 +3090,10 @@ struct GridWidget::Impl {
 		} else if (e->type() == QEvent::MouseButtonRelease) {
 			const auto me = static_cast<QMouseEvent*>(e.get());
 			if (me->button() == Qt::LeftButton) {
-				if (chatPreviewScheduled) {
-					chatPreviewScheduled = false;
-					controller->cancelScheduledPreview();
+				if (dragging) {
+					finishDrag(true);
+					pressedIndex = -1;
+					return;
 				}
 				if (base::take(suppressNextClick)) {
 					pressedIndex = -1;
@@ -2725,7 +3117,14 @@ struct GridWidget::Impl {
 					}
 				}
 			}
+		} else if (e->type() == QEvent::Hide) {
+			if (dragging) {
+				finishDrag(false);
+			}
 		} else if (e->type() == QEvent::ContextMenu) {
+			if (dragging) {
+				finishDrag(false);
+			}
 			const auto ce = static_cast<QContextMenuEvent*>(e.get());
 			const auto idx = hitTest(ce->pos());
 			if (idx >= 0 && idx < int(entries.size())) {
@@ -2763,10 +3162,7 @@ struct GridWidget::Impl {
 	}
 	~Impl() {
 		rebuildTimer.stop();
-		if (chatPreviewScheduled) {
-			chatPreviewScheduled = false;
-			controller->cancelScheduledPreview();
-		}
+		prefetchTimer.stop();
 	}
 };
 

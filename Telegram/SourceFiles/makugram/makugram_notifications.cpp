@@ -19,7 +19,7 @@ constexpr auto kMuteDurationSeconds = qint64(30 * 60);
 
 struct State {
 	bool loaded = false;
-	bool mute30mButton = false;
+	bool mute30mButton = true;
 	bool copyButton = false;
 	bool hideReplyButton = false;
 	bool restoring = false;
@@ -38,7 +38,7 @@ void EnsureLoaded() {
 	}
 	st.loaded = true;
 	QSettings s(u"MakuGram"_q, u"MakuGram"_q);
-	st.mute30mButton = s.value(u"notifyMute30mButton"_q, false).toBool();
+	st.mute30mButton = s.value(u"notifyMute30mButton"_q, true).toBool();
 	st.copyButton = s.value(u"notifyCopyButton"_q, false).toBool();
 	st.hideReplyButton = s.value(u"notifyHideReplyButton"_q, false).toBool();
 }
