@@ -34,6 +34,7 @@ jobs:
           key: flatpak-x86_64-${{ hashFiles('Telegram/build/flatpak/build.sh') }}-${{ github.sha }}
           restore-keys: |
             flatpak-x86_64-${{ hashFiles('Telegram/build/flatpak/build.sh') }}-
+            flatpak-x86_64-
       - name: Compile MakuGram with Telegram test credentials
         run: Telegram/build/flatpak/build.sh
       - uses: actions/cache/save@v6
@@ -77,6 +78,18 @@ jobs:
           test -x "$app_dir/files/libexec/TelegramDesktop/TelegramWidgetHelper"
       - name: Check the application window offline
         run: xvfb-run -a dbus-run-session -- Telegram/build/flatpak/smoke-test.sh
+      - name: Record the tested versions and bundle checksum
+        run: |
+          version=$(awk -F'"' '/^inline constexpr auto kVersion =/ {print $2}' Telegram/SourceFiles/makugram/makugram_updater.h)
+          base=$(awk '$1 == "AppVersionStr" {print $2}' Telegram/build/version)
+          test -n "$version"
+          test -n "$base"
+          {
+            echo "### MakuGram $version · Telegram Desktop $base · Linux x86_64"
+            echo "Debug build with Telegram test credentials. The offline check covers window startup only."
+            echo
+            sed 's/^/    /' out/flatpak/MakuGram-x86_64.flatpak.sha256
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: MakuGram-Flatpak-x86_64-test
