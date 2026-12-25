@@ -62,7 +62,10 @@ int32 LibraryVersion() {
 	return int32(tinyasr_version());
 }
 
-LoadedModels LoadRecognizer(const QByteArray &model, const QByteArray &vad) {
+LoadedModels LoadRecognizer(
+		const QByteArray &model,
+		const QByteArray &vad,
+		const QByteArray &paragraphs) {
 	if (model.isEmpty()) {
 		LOG(("Speech Error: the recognizer file is empty."));
 		return { .error = LoadError::Model };
@@ -87,8 +90,20 @@ LoadedModels LoadRecognizer(const QByteArray &model, const QByteArray &vad) {
 		};
 	}
 	tinyasr_set_threads(models, Threads());
+	const auto paragraphed = !paragraphs.isEmpty()
+		&& (tinyasr_set_para(
+			models,
+			Bytes(paragraphs),
+			size_t(paragraphs.size()),
+			error.data(),
+			error.size()) == 1);
+	if (!paragraphs.isEmpty() && !paragraphed) {
+		LOG(("Speech Error: tinyasr_set_para failed: %1."
+			).arg(QString::fromUtf8(error.data())));
+	}
 	auto result = LoadedModels{
 		.recognizer = std::shared_ptr<tinyasr_models>(models, tinyasr_free),
+		.paragraphs = paragraphed,
 	};
 	const auto count = tinyasr_lang_count(models);
 	for (auto i = uint32(); i != count; ++i) {
@@ -150,21 +165,13 @@ RecognitionSession::RecognitionSession(
 	std::shared_ptr<const tinyasr_models> models,
 	const QByteArray &codes)
 : _models(std::move(models)) {
-	// Newer tinyasr adds a trailing low_cpu flag. Keep normal processing.
-	const auto create = [](auto factory, auto... args) {
-		if constexpr (requires { factory(args..., 0); }) {
-			return factory(args..., 0);
-		} else {
-			return factory(args...);
-		}
-	};
-	_session = create(
-		tinyasr_session_new,
+	_session = tinyasr_session_new(
 		_models.get(),
 		codes.constData(),
 		nullptr,
 		nullptr,
-		Beam());
+		Beam(),
+		0);
 }
 
 RecognitionSession::~RecognitionSession() {

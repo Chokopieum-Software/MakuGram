@@ -39,6 +39,10 @@ class TopBarWidget;
 class ContactStatus;
 } // namespace HistoryView
 
+namespace MakuGram::ChatGrid {
+class GridWidget;
+}
+
 namespace Ui {
 class AbstractButton;
 class IconButton;
@@ -268,6 +272,7 @@ private:
 	void updateJumpToDateVisibility(bool fast = false);
 	void updateSearchFromVisibility(bool fast = false);
 	void updateControlsGeometry();
+	void updateChatGridState();
 	void refreshTopBars();
 	void showSearchInTopBar(anim::type animated);
 	void checkUpdateStatus();
@@ -317,6 +322,9 @@ private:
 	void startScrollUpButtonAnimation(bool shown);
 	void updateScrollUpPosition();
 	void updateTopBarActionsPosition();
+	[[nodiscard]] bool usesTopBarArchiveButton() const;
+	[[nodiscard]] bool usesSubsectionTopBar() const;
+	void updateArchiveToggleState();
 	void updateSuggestions(anim::type animated);
 	void processSearchFocusChange();
 	void closeSuggestions();
@@ -359,6 +367,8 @@ private:
 	object_ptr<Ui::CrossButton> _cancelSearch;
 	object_ptr<Ui::FadeWrapScaled<Ui::IconButton>> _lockUnlock;
 	object_ptr<Ui::IconButton> _unreadToggle = { nullptr };
+	object_ptr<Ui::IconButton> _archiveToggle = { nullptr };
+	object_ptr<Ui::IconButton> _gridSearchToggle = { nullptr };
 	object_ptr<Ui::FadeWrapScaled<Ui::IconButton>> _addStory;
 
 	std::unique_ptr<Ui::MoreChatsBar> _moreChatsBar;
@@ -369,6 +379,7 @@ private:
 	std::unique_ptr<HistoryView::ContactStatus> _forumReportBar;
 
 	base::unique_qptr<Ui::RpWidget> _chatFilters;
+	object_ptr<Ui::RpWidget> _secretArchiveFolders = { nullptr };
 
 	base::unique_qptr<Ui::SlideWrap<Ui::RpWidget>> _topBarSuggestion;
 	base::unique_qptr<Ui::RpWidget> _topBarSuggestionPlaceholder;
@@ -388,6 +399,7 @@ private:
 	rpl::variable<FilterId> _chatsFilterForTopBarSuggestion;
 
 	object_ptr<Ui::ElasticScroll> _scroll;
+	MakuGram::ChatGrid::GridWidget *_chatGrid = nullptr;
 	Ui::VerticalLayout *_innerList = nullptr;
 	InnerWidget *_inner = nullptr;
 	std::unique_ptr<Suggestions> _suggestions;

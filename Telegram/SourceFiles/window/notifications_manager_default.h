@@ -21,6 +21,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 class QPainter;
 
 namespace Ui {
+class AbstractButton;
 class IconButton;
 class RoundButton;
 class InputField;
@@ -256,6 +257,11 @@ private:
 	void refreshLang();
 	void updateReplyGeometry();
 	bool canReply() const;
+	bool canShowMute30m() const;
+	bool canShowCopy() const;
+	bool hasAnyActionButton() const;
+	QString copyableText() const;
+	void setupExtraActionButtons();
 	void replyResized();
 	void replyCancel();
 
@@ -283,6 +289,7 @@ private:
 	QRect _textRect;
 
 	bool _hideReplyButton = false;
+	bool _hideMessageText = false;
 	bool _actionsVisible = false;
 	bool _textsRepaintScheduled = false;
 	Ui::Animations::Simple a_actionsOpacity;
@@ -303,6 +310,8 @@ private:
 	bool _fromScheduled = false;
 	object_ptr<Ui::IconButton> _close;
 	object_ptr<Ui::RoundButton> _reply;
+	Ui::AbstractButton *_mute30mBtn = nullptr;
+	Ui::AbstractButton *_copyBtn = nullptr;
 	object_ptr<Background> _background = { nullptr };
 	object_ptr<Ui::InputField> _replyArea = { nullptr };
 	object_ptr<Ui::IconButton> _replySend = { nullptr };

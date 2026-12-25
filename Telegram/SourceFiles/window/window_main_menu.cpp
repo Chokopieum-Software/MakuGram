@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "base/event_filter.h"
 #include "base/qt_signal_producer.h"
+#include "base/timer.h"
 #include "boxes/about_box.h"
 #include "boxes/connection_box.h"
 #include "core/update_channel.h"
@@ -29,6 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "data/data_stories.h"
 #include "data/data_user.h"
+#include "history/history.h"
 #include "info/profile/info_profile_badge.h"
 #include "info/profile/info_profile_emoji_status_panel.h"
 #include "info/stories/info_stories_widget.h"
@@ -39,7 +41,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
+#include "makugram/makugram_chat_grid.h"
 #include "makugram/makugram_lang.h"
+#include "makugram/makugram_recent_posts.h"
 #include "makugram/makugram_settings.h"
 #include "makugram/settings_makugram.h"
 #include "settings/sections/settings_advanced.h"
@@ -109,20 +113,51 @@ constexpr auto kPlayStatusLimit = 2;
 [[nodiscard]] rpl::producer<TextWithEntities> SetStatusLabel(
 		not_null<Main::Session*> session) {
 	const auto self = session->user();
-	return session->changes().peerFlagsValue(
-		self,
-		Data::PeerUpdate::Flag::EmojiStatus
-	) | rpl::map([=] {
-		return !!self->emojiStatusId();
-	}) | rpl::distinct_until_changed() | rpl::map([](bool has) {
+	return rpl::combine(
+		session->changes().peerFlagsValue(
+			self,
+			Data::PeerUpdate::Flag::EmojiStatus
+		) | rpl::map([=] {
+			return !!self->emojiStatusId();
+		}) | rpl::distinct_until_changed(),
+		rpl::single(
+			MakuGram::Settings::instance().hideAddAccountButton()
+		) | rpl::then(
+			MakuGram::Settings::instance().hideAddAccountButtonChanges()
+		)
+	) | rpl::map([](bool has, bool hideAdd) {
 		const auto makeLink = [](const QString &text) {
 			return tr::link(text);
 		};
+		if (hideAdd) {
+			return tr::lng_menu_add_account(makeLink);
+		}
 		return (has
 			? tr::lng_menu_change_status
 			: tr::lng_menu_set_status)(makeLink);
 	}) | rpl::flatten_latest();
 }
+
+class FavoriteRowButton final : public Ui::RippleButton {
+public:
+	FavoriteRowButton(
+		QWidget *parent,
+		const style::RippleAnimation &st,
+		int rowHeight)
+	: Ui::RippleButton(parent, st)
+	, _rowHeight(rowHeight) {
+		resize(width(), _rowHeight);
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		return _rowHeight;
+	}
+
+private:
+	int _rowHeight = 0;
+
+};
 
 } // namespace
 
@@ -198,9 +233,20 @@ MainMenu::ToggleAccountsButton::ToggleAccountsButton(
 		validateUnreadBadge();
 	}, lifetime());
 	_toggledAnimation.stop();
+
+	rpl::merge(
+		Core::App().domain().accountsChanges() | rpl::to_empty,
+		MakuGram::Settings::instance().hideAddAccountButtonChanges() | rpl::to_empty
+	) | rpl::on_next([=] {
+		update();
+	}, lifetime());
 }
 
 void MainMenu::ToggleAccountsButton::paintEvent(QPaintEvent *e) {
+	if (Core::App().domain().accounts().size() < 2
+		&& MakuGram::Settings::instance().hideAddAccountButton()) {
+		return;
+	}
 	auto p = QPainter(this);
 
 	const auto path = Ui::ToggleUpDownArrowPath(
@@ -383,7 +429,10 @@ MainMenu::MainMenu(
 
 	rpl::combine(
 		heightValue(),
-		_inner->heightValue()
+		_scroll->heightValue(),
+		_accounts->heightValue(),
+		_shadow->heightValue(),
+		_menu->heightValue()
 	) | rpl::on_next([=] {
 		updateInnerControlsGeometry();
 	}, _inner->lifetime());
@@ -515,7 +564,8 @@ void MainMenu::setupArchive() {
 		const auto f = folder();
 		return f
 			&& (!f->chatsList()->empty() || f->storiesCount() > 0)
-			&& controller->session().settings().archiveInMainMenu();
+			&& controller->session().settings().archiveInMainMenu()
+			&& !MakuGram::Settings::instance().showArchiveButtonInTopBar();
 	};
 
 	const auto wrap = _menu->add(
@@ -583,7 +633,9 @@ void MainMenu::setupArchive() {
 		}) | rpl::to_empty,
 		controller->session().data().stories().sourcesChanged(
 			Data::StorySourcesList::Hidden
-		)
+		),
+		MakuGram::Settings::instance().showArchiveButtonInTopBarChanges(
+		) | rpl::to_empty
 	) | rpl::on_next([=] {
 		const auto isArchiveVisible = checkArchive();
 		wrap->toggle(isArchiveVisible, anim::type::normal);
@@ -600,6 +652,10 @@ void MainMenu::setupUserpicButton() {
 }
 
 void MainMenu::toggleAccounts() {
+	if (Core::App().domain().accounts().size() < 2
+		&& MakuGram::Settings::instance().hideAddAccountButton()) {
+		return;
+	}
 	auto &settings = Core::App().settings();
 	const auto shown = !settings.mainMenuAccountsShown();
 	settings.setMainMenuAccountsShown(shown);
@@ -610,7 +666,7 @@ void MainMenu::setupAccounts() {
 	const auto inner = _accounts->entity();
 
 	inner->add(object_ptr<Ui::FixedHeightWidget>(inner, st::mainMenuSkip));
-	auto events = Settings::SetupAccounts(inner, _controller);
+	auto events = Settings::SetupAccounts(inner, _controller, true);
 	inner->add(object_ptr<Ui::FixedHeightWidget>(inner, st::mainMenuSkip));
 
 	std::move(
@@ -619,7 +675,21 @@ void MainMenu::setupAccounts() {
 		closeLayer();
 	}, inner->lifetime());
 
-	_accounts->toggleOn(Core::App().settings().mainMenuAccountsShownValue());
+	_accounts->toggleOn(rpl::combine(
+		Core::App().settings().mainMenuAccountsShownValue(),
+		rpl::single(rpl::empty) | rpl::then(
+			Core::App().domain().accountsChanges()
+		) | rpl::map([] {
+			return Core::App().domain().accounts().size() >= 2;
+		}),
+		rpl::single(
+			MakuGram::Settings::instance().hideAddAccountButton()
+		) | rpl::then(
+			MakuGram::Settings::instance().hideAddAccountButtonChanges()
+		)
+	) | rpl::map([](bool shown, bool multiple, bool hideAdd) {
+		return shown && (multiple || !hideAdd);
+	}) | rpl::distinct_until_changed());
 	_accounts->finishAnimating();
 
 	_shadow->setDuration(0)->toggleOn(_accounts->shownValue());
@@ -637,6 +707,12 @@ void MainMenu::setupAccountsToggle() {
 
 void MainMenu::setupSetEmojiStatus() {
 	_setEmojiStatus->overrideLinkClickHandler([=] {
+		if (MakuGram::Settings::instance().hideAddAccountButton()) {
+			const auto newWindow = (QGuiApplication::keyboardModifiers()
+				& Qt::ControlModifier) != 0;
+			Settings::AddAccountFromMenu(_controller, newWindow);
+			return;
+		}
 		chooseEmojiStatus();
 	});
 }
@@ -647,6 +723,8 @@ void MainMenu::parentResized() {
 
 void MainMenu::showFinished() {
 	_showFinished = true;
+	updateInnerControlsGeometry();
+	_scroll->updateBars();
 
 	_controller->checkHighlightControl(
 		u"main-menu/emoji-status"_q,
@@ -705,18 +783,21 @@ void MainMenu::setupMenu() {
 					_menu,
 					std::move(text),
 					st::mainMenuButton,
-					std::move(descriptor))));
+					std::move(descriptor))))->setDuration(0);
 		wrap->toggleOn(std::move(shown));
 		wrap->finishAnimating();
 		return wrap->entity();
 	};
 	if (!_controller->session().supportMode()) {
-		_menu->add(
-			CreateButtonWithIcon(
-				_menu,
-				tr::lng_menu_my_profile(),
-				st::mainMenuButton,
-				{ &st::menuIconProfile })
+		addToggleableAction(
+			tr::lng_menu_my_profile(),
+			{ &st::menuIconProfile },
+			rpl::single(
+				!MakuGram::Settings::instance().hideMyProfileButton()
+			) | rpl::then(
+				MakuGram::Settings::instance().hideMyProfileButtonChanges()
+				| rpl::map([](bool hidden) { return !hidden; })
+			)
 		)->setClickedCallback([=] {
 			controller->showSection(
 				Info::Stories::MakeMyProfile(controller->session().user()));
@@ -736,9 +817,27 @@ void MainMenu::setupMenu() {
 
 		SetupMenuBots(_menu, controller);
 
-		_menu->add(
-			object_ptr<Ui::PlainShadow>(_menu),
-			{ 0, st::mainMenuSkip, 0, st::mainMenuSkip });
+		const auto topDividerWrap = _menu->add(
+			object_ptr<Ui::SlideWrap<Ui::PlainShadow>>(
+				_menu,
+				object_ptr<Ui::PlainShadow>(_menu),
+				style::margins(0, st::mainMenuSkip, 0, st::mainMenuSkip)))->setDuration(0);
+		topDividerWrap->toggleOn(rpl::combine(
+			rpl::single(
+				!MakuGram::Settings::instance().hideMyProfileButton()
+			) | rpl::then(
+				MakuGram::Settings::instance().hideMyProfileButtonChanges()
+				| rpl::map([](bool hidden) { return !hidden; })
+			),
+			rpl::single(
+				MakuGram::Settings::instance().showProxyInMenu()
+			) | rpl::then(
+				MakuGram::Settings::instance().showProxyInMenuChanges()
+			)
+		) | rpl::map([](bool showProfile, bool showProxy) {
+			return showProfile || showProxy;
+		}) | rpl::distinct_until_changed());
+		topDividerWrap->finishAnimating();
 
 		{
 			const auto session = &controller->session();
@@ -779,33 +878,47 @@ void MainMenu::setupMenu() {
 				const auto favWrap = _menu->add(
 					object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
 						_menu,
-						object_ptr<Ui::VerticalLayout>(_menu)));
+						object_ptr<Ui::VerticalLayout>(_menu)))->setDuration(st::slideWrapDuration);
+				favWrap->hide(anim::type::instant);
 				const auto favContainer = favWrap->entity();
 				const auto weakFavWrap = QPointer<Ui::SlideWrap<Ui::VerticalLayout>>(favWrap);
 				const auto weakFavContainer = QPointer<Ui::VerticalLayout>(favContainer);
 				const auto weakMenu = QPointer<Ui::VerticalLayout>(_menu);
 				const auto resolveAttempted = std::make_shared<QSet<QString>>();
 
-				const auto rebuildSection = [=] {
+				struct FavSectionState {
+					QVector<quint64> renderedPeerIds;
+					bool revealed = false;
+					int pollAttempts = 0;
+					base::Timer pollTimer;
+				};
+				const auto secState = favWrap->lifetime().make_state<FavSectionState>();
+
+				const auto rebuildSection = std::make_shared<Fn<void(bool, bool)>>();
+				*rebuildSection = [=](bool animated, bool forceRebuild) {
 					const auto container = weakFavContainer.data();
 					const auto wrap = weakFavWrap.data();
 					if (!container || !wrap) {
 						return;
 					}
-					container->clear();
 					const auto entries = getEntries();
 					if (!isEnabled() || entries.empty()) {
-						wrap->toggle(false, anim::type::instant);
+						secState->pollTimer.cancel();
+						secState->renderedPeerIds.clear();
+						secState->revealed = false;
+						container->clear();
+						wrap->toggle(false, animated ? anim::type::normal : anim::type::instant);
+						Ui::SendPendingMoveResizeEvents(wrap);
 						return;
 					}
 
-					struct FavRowState {
-						Ui::PeerUserpicView userpic;
+					struct ResolvedFav {
+						QString idText;
+						not_null<PeerData*> peer;
 					};
-
-					const auto rowHeight = st::mainMenuButton.padding.top()
-						+ st::mainMenuButton.style.font->height
-						+ st::mainMenuButton.padding.bottom();
+					std::vector<ResolvedFav> resolved;
+					resolved.reserve(entries.size());
+					bool hasUnresolved = false;
 
 					for (const auto &entry : entries) {
 						const auto idText = entry.identifier;
@@ -818,31 +931,86 @@ void MainMenu::setupMenu() {
 						}
 						bool ok = false;
 						const auto isNumeric = isPeerKey || (cleanKey.toULongLong(&ok) > 0 && ok);
-						if (!isNumeric && !cleanKey.isEmpty() && !resolveFavPeer(idText) && !resolveAttempted->contains(cleanKey)) {
-							resolveAttempted->insert(cleanKey);
-							session->api().request(MTPcontacts_ResolveUsername(
-								MTP_flags(0),
-								MTP_string(cleanKey),
-								MTP_string(QString())
-							)).done([=](const MTPcontacts_ResolvedPeer &result) {
-								result.match([&](const MTPDcontacts_resolvedPeer &data) {
-									session->data().processUsers(data.vusers());
-									session->data().processChats(data.vchats());
-								});
-								if (const auto c = weakFavContainer.data()) {
-									for (const auto child : c->children()) {
-										if (const auto w = qobject_cast<QWidget*>(child)) {
-											w->update();
-										}
+						if (const auto peer = resolveFavPeer(idText); peer && !peer->name().trimmed().isEmpty()) {
+							resolved.push_back({ idText, peer });
+						} else {
+							hasUnresolved = true;
+							if (!isNumeric && !cleanKey.isEmpty() && !resolveAttempted->contains(cleanKey)) {
+								resolveAttempted->insert(cleanKey);
+								session->api().request(MTPcontacts_ResolveUsername(
+									MTP_flags(0),
+									MTP_string(cleanKey),
+									MTP_string(QString())
+								)).done([=](const MTPcontacts_ResolvedPeer &result) {
+									result.match([&](const MTPDcontacts_resolvedPeer &data) {
+										session->data().processUsers(data.vusers());
+										session->data().processChats(data.vchats());
+									});
+									if (weakFavWrap.data()) {
+										(*rebuildSection)(true, false);
 									}
-								}
-							}).send();
+								}).send();
+							}
 						}
+					}
+
+					if (hasUnresolved && secState->pollAttempts < 30) {
+						if (!secState->pollTimer.isActive()) {
+							secState->pollTimer.callOnce(250);
+						}
+					} else {
+						secState->pollTimer.cancel();
+					}
+
+					if (resolved.empty()) {
+						if (secState->revealed) {
+							secState->renderedPeerIds.clear();
+							secState->revealed = false;
+							container->clear();
+							wrap->toggle(false, animated ? anim::type::normal : anim::type::instant);
+							Ui::SendPendingMoveResizeEvents(wrap);
+						}
+						return;
+					}
+
+					if (hasUnresolved && !secState->revealed && !session->data().chatsListLoaded() && secState->pollAttempts < 8) {
+						for (const auto &item : resolved) {
+							item.peer->loadUserpic();
+						}
+						return;
+					}
+
+					QVector<quint64> newIds;
+					newIds.reserve(int(resolved.size()));
+					for (const auto &item : resolved) {
+						newIds.push_back(item.peer->id.value);
+					}
+					if (!forceRebuild && secState->revealed && newIds == secState->renderedPeerIds) {
+						return;
+					}
+					secState->renderedPeerIds = newIds;
+
+					container->clear();
+
+					struct FavRowState {
+						Ui::PeerUserpicView userpic;
+					};
+
+					const auto rowHeight = st::mainMenuButton.padding.top()
+						+ st::mainMenuButton.style.font->height
+						+ st::mainMenuButton.padding.bottom();
+
+					for (const auto &item : resolved) {
+						const auto idText = item.idText;
+						const auto peer = item.peer;
 
 						const auto btn = container->add(
-							object_ptr<Ui::RippleButton>(container, st::mainMenuButton.ripple));
-						btn->resize(btn->width(), rowHeight);
+							object_ptr<FavoriteRowButton>(
+								container,
+								st::mainMenuButton.ripple,
+								rowHeight));
 						const auto st = btn->lifetime().make_state<FavRowState>();
+						st->userpic = peer->createUserpicView();
 
 						btn->paintRequest() | rpl::on_next([=] {
 							auto p = QPainter(btn);
@@ -854,22 +1022,11 @@ void MainMenu::setupMenu() {
 							constexpr auto kAvatarSize = 26;
 							const auto avatarLeft = st::mainMenuButton.iconLeft - 1;
 							const auto avatarTop = (btn->height() - kAvatarSize) / 2;
-							const auto peer = resolveFavPeer(idText);
-
-							if (peer) {
-								peer->paintUserpic(p, st->userpic, avatarLeft, avatarTop, kAvatarSize);
-							} else {
-								const auto letter = cleanKey.isEmpty() ? u"?"_q : cleanKey.left(1).toUpper();
-								Ui::EmptyUserpic(
-									Ui::EmptyUserpic::UserpicColor(qHash(cleanKey) % 8),
-									letter).paintCircle(p, avatarLeft, avatarTop, kAvatarSize, kAvatarSize);
-							}
+							peer->paintUserpic(p, st->userpic, avatarLeft, avatarTop, kAvatarSize);
 
 							const auto textLeft = st::mainMenuButton.padding.left();
 							const auto textWidth = std::max(40, btn->width() - textLeft - st::mainMenuButton.padding.right());
-							const auto title = peer
-								? peer->name()
-								: (isNumeric ? cleanKey : ('@' + cleanKey));
+							const auto title = peer->name();
 							const auto &font = st::mainMenuButton.style.font;
 							const auto textTop = (btn->height() - font->height) / 2 + font->ascent;
 							p.setPen(over ? st::mainMenuButton.textFgOver : st::mainMenuButton.textFg);
@@ -877,31 +1034,40 @@ void MainMenu::setupMenu() {
 							p.drawText(textLeft, textTop, font->elided(title, textWidth));
 						}, btn->lifetime());
 
-						btn->setClickedCallback([=] {
-							if (const auto peer = resolveFavPeer(idText)) {
+						const auto openFavPeer = [=](not_null<PeerData*> targetPeer, bool inNewWindow) {
+							if (inNewWindow) {
+								Ui::PreventDelayedActivation();
 								controller->window().hideSettingsAndLayer();
-								controller->showPeerHistory(peer);
-								return;
+								const auto history = targetPeer->owner().history(targetPeer);
+								if (const auto channel = targetPeer->asChannel(); channel && channel->isCommunity()) {
+									controller->showInNewWindow(Window::SeparateId(
+										Window::SeparateType::Community,
+										history));
+								} else {
+									const auto forum = targetPeer->isForum() && !targetPeer->useSubsectionTabs();
+									controller->showInNewWindow(Window::SeparateId(
+										forum ? Window::SeparateType::Forum : Window::SeparateType::Chat,
+										history));
+								}
+								controller->removeLayerBlackout();
+							} else {
+								controller->window().hideSettingsAndLayer();
+								controller->showPeerHistory(targetPeer);
 							}
-							if (!isNumeric && !cleanKey.isEmpty()) {
-								session->api().request(MTPcontacts_ResolveUsername(
-									MTP_flags(0),
-									MTP_string(cleanKey),
-									MTP_string(QString())
-								)).done([=](const MTPcontacts_ResolvedPeer &result) {
-									result.match([&](const MTPDcontacts_resolvedPeer &data) {
-										session->data().processUsers(data.vusers());
-										session->data().processChats(data.vchats());
-										if (const auto peer = session->data().peerLoaded(peerFromMTP(data.vpeer()))) {
-											controller->window().hideSettingsAndLayer();
-											controller->showPeerHistory(peer);
-										}
-									});
-								}).send();
-							}
+						};
+
+						btn->setClickedCallback([=] {
+							const auto inNewWindow = (btn->clickModifiers() & Qt::ControlModifier) != 0;
+							openFavPeer(peer, inNewWindow);
 						});
 						Ui::SetupButtonContextMenu(btn, &st::popupMenuWithIcons, [=](
 								not_null<Ui::PopupMenu*> menu) {
+							menu->addAction(
+								tr::lng_context_new_window(tr::now),
+								[=] {
+									openFavPeer(peer, true);
+								},
+								&st::menuIconNewWindow);
 							menu->addAction(
 								MakuGram::Tr::Get(
 									QString::fromUtf8("Удалить из меню"),
@@ -921,17 +1087,39 @@ void MainMenu::setupMenu() {
 
 					const auto targetW = (container->width() > 0)
 						? container->width()
-						: (weakMenu ? weakMenu->width() : 0);
-					if (targetW > 0) {
-						container->resizeToWidth(targetW);
-					}
-					wrap->toggle(true, anim::type::instant);
+						: (weakMenu && weakMenu->width() > 0
+							? weakMenu->width()
+							: st::mainMenuWidth);
+					container->resizeToWidth(targetW);
+					Ui::SendPendingMoveResizeEvents(container);
+					const auto wasRevealed = secState->revealed;
+					secState->revealed = true;
+					wrap->toggle(
+						true,
+						(animated && !wasRevealed) ? anim::type::normal : anim::type::instant);
+					Ui::SendPendingMoveResizeEvents(wrap);
 				};
 
-				rebuildSection();
+				secState->pollTimer.setCallback([=] {
+					++secState->pollAttempts;
+					(*rebuildSection)(true, false);
+				});
+
+				(*rebuildSection)(false, true);
 
 				std::move(onChanged) | rpl::on_next([=] {
-					rebuildSection();
+					secState->pollAttempts = 0;
+					(*rebuildSection)(true, true);
+				}, favWrap->lifetime());
+
+				session->data().chatsListLoadedEvents() | rpl::on_next([=] {
+					(*rebuildSection)(true, false);
+				}, favWrap->lifetime());
+
+				session->data().chatsListChanges() | rpl::on_next([=] {
+					if (!secState->revealed || secState->pollTimer.isActive()) {
+						(*rebuildSection)(true, false);
+					}
 				}, favWrap->lifetime());
 
 				session->downloaderTaskFinished() | rpl::on_next([=] {
@@ -949,6 +1137,9 @@ void MainMenu::setupMenu() {
 						| Data::PeerUpdate::Flag::Photo
 						| Data::PeerUpdate::Flag::Username
 				) | rpl::on_next([=] {
+					if (!secState->revealed || secState->pollTimer.isActive()) {
+						(*rebuildSection)(true, false);
+					}
 					if (const auto c = weakFavContainer.data()) {
 						for (const auto child : c->children()) {
 							if (const auto w = qobject_cast<QWidget*>(child)) {
@@ -974,6 +1165,88 @@ void MainMenu::setupMenu() {
 				rpl::merge(
 					MakuGram::Settings::instance().showFavoriteChannelsInMenuChanges(),
 					MakuGram::Settings::instance().favoriteChannelsChanges()));
+
+			const auto modesWrap = _menu->add(
+				object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+					_menu,
+					object_ptr<Ui::VerticalLayout>(_menu)))->setDuration(0);
+			const auto modesContainer = modesWrap->entity();
+
+			const auto ghostBtnWrap = modesContainer->add(
+				object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
+					modesContainer,
+					CreateButtonWithIcon(
+						modesContainer,
+						MakuGram::Tr::Value(
+							QString::fromUtf8("Режим невидимки"),
+							u"Ghost Mode"_q),
+						st::mainMenuButton,
+						{ &st::menuIconStealth })))->setDuration(0);
+			ghostBtnWrap->toggleOn(
+				rpl::single(MakuGram::Settings::instance().showGhostModeInMenu())
+				| rpl::then(MakuGram::Settings::instance().showGhostModeInMenuChanges())
+				| rpl::distinct_until_changed());
+			ghostBtnWrap->finishAnimating();
+			auto ghostStateChanges = rpl::single(
+				MakuGram::Settings::instance().isAllGhostModeEnabled()
+			) | rpl::then(
+				rpl::merge(
+					MakuGram::Settings::instance().ghostModeChanges(),
+					MakuGram::Settings::instance().ghostHideOnlineChanges(),
+					MakuGram::Settings::instance().ghostMarkReadChanges(),
+					MakuGram::Settings::instance().ghostHideStoriesViewChanges(),
+					MakuGram::Settings::instance().hideTypingStatusChanges()
+				) | rpl::map([=] {
+					return MakuGram::Settings::instance().isAllGhostModeEnabled();
+				})
+			) | rpl::distinct_until_changed();
+			ghostBtnWrap->entity()->toggleOn(std::move(ghostStateChanges));
+			ghostBtnWrap->entity()->toggledChanges(
+			) | rpl::filter([=](bool checked) {
+				return checked != MakuGram::Settings::instance().isAllGhostModeEnabled();
+			}) | rpl::on_next([=](bool checked) {
+				MakuGram::Settings::instance().setAllGhostMode(checked);
+			}, ghostBtnWrap->lifetime());
+
+			const auto streamerBtnWrap = modesContainer->add(
+				object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
+					modesContainer,
+					CreateButtonWithIcon(
+						modesContainer,
+						MakuGram::Tr::Value(
+							QString::fromUtf8("Режим стримера"),
+							u"Streamer Mode"_q),
+						st::mainMenuButton,
+						{ &st::menuIconPermissions })))->setDuration(0);
+			streamerBtnWrap->toggleOn(
+				rpl::single(MakuGram::Settings::instance().showStreamerModeInMenu())
+				| rpl::then(MakuGram::Settings::instance().showStreamerModeInMenuChanges())
+				| rpl::distinct_until_changed());
+			streamerBtnWrap->finishAnimating();
+			streamerBtnWrap->entity()->toggleOn(
+				rpl::single(MakuGram::Settings::instance().streamerMode())
+				| rpl::then(MakuGram::Settings::instance().streamerModeChanges())
+				| rpl::distinct_until_changed());
+			streamerBtnWrap->entity()->toggledChanges(
+			) | rpl::filter([=](bool checked) {
+				return checked != MakuGram::Settings::instance().streamerMode();
+			}) | rpl::on_next([=](bool checked) {
+				MakuGram::Settings::instance().setStreamerMode(checked);
+			}, streamerBtnWrap->lifetime());
+
+			modesContainer->add(
+				object_ptr<Ui::PlainShadow>(modesContainer),
+				style::margins(0, st::mainMenuSkip, 0, st::mainMenuSkip));
+
+			modesWrap->toggleOn(rpl::combine(
+				rpl::single(MakuGram::Settings::instance().showGhostModeInMenu())
+				| rpl::then(MakuGram::Settings::instance().showGhostModeInMenuChanges()),
+				rpl::single(MakuGram::Settings::instance().showStreamerModeInMenu())
+				| rpl::then(MakuGram::Settings::instance().showStreamerModeInMenuChanges())
+			) | rpl::map([](bool g, bool s) {
+				return g || s;
+			}) | rpl::distinct_until_changed());
+			modesWrap->finishAnimating();
 		}
 
 		AddMyChannelsBox(addToggleableAction(
@@ -1030,9 +1303,29 @@ void MainMenu::setupMenu() {
 		)->setClickedCallback([=] {
 			::Calls::ShowCallsBox(controller);
 		});
-		addAction(
+		addToggleableAction(
+			MakuGram::Tr::Value(
+				QString::fromUtf8("Недавно прочитанные"),
+				u"Recently Read"_q),
+			{ &st::menuIconArticle },
+			rpl::single(
+				MakuGram::Settings::instance().recentReadPostsEnabled()
+			) | rpl::then(
+				MakuGram::Settings::instance().recentReadPostsEnabledChanges()
+			)
+		)->setClickedCallback([=] {
+			controller->window().hideSettingsAndLayer();
+			MakuGram::RecentPosts::OpenRecentReadPostsSection(controller);
+		});
+		addToggleableAction(
 			tr::lng_saved_messages(),
-			{ &st::menuIconSavedMessages }
+			{ &st::menuIconSavedMessages },
+			rpl::single(
+				!MakuGram::ChatGrid::HideSavedMessagesButton()
+			) | rpl::then(
+				MakuGram::ChatGrid::HideSavedMessagesButtonChanges()
+				| rpl::map([](bool hidden) { return !hidden; })
+			)
 		)->setClickedCallback([=] {
 			controller->showPeerHistory(controller->session().user());
 		});
@@ -1210,12 +1503,20 @@ void MainMenu::updateInnerControlsGeometry() {
 		+ _shadow->height()
 		+ st::mainMenuSkip
 		+ _menu->height();
-	const auto available = height() - st::mainMenuCoverHeight - contentHeight;
+	const auto scrollHeight = (_scroll->height() > 0)
+		? _scroll->height()
+		: (height() - st::mainMenuCoverHeight + st::lineWidth);
+	const auto available = scrollHeight - st::lineWidth - contentHeight;
 	const auto footerHeight = std::max(
 		available,
 		st::mainMenuFooterHeightMin);
 	if (_footer->height() != footerHeight) {
 		_footer->resize(_footer->width(), footerHeight);
+		Ui::SendPendingMoveResizeEvents(_footer);
+	}
+	const auto expectedInnerHeight = st::lineWidth + contentHeight + footerHeight;
+	if (_inner->width() > 0 && _inner->height() != expectedInnerHeight) {
+		_inner->resize(_inner->width(), expectedInnerHeight);
 	}
 }
 

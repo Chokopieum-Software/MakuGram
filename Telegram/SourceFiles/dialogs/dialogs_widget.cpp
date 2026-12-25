@@ -6,7 +6,9 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/dialogs_widget.h"
+#include "makugram/makugram_chat_grid.h"
 #include "makugram/makugram_settings.h"
+#include "makugram/makugram_secret_folders.h"
 #include "makugram/makugram_lang.h"
 
 #include "api/api_authorizations.h"
@@ -90,7 +92,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/wrap/fade_wrap.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
+#include "ui/delayed_activation.h"
 #include "ui/painter.h"
+#include "ui/qt_object_factory.h"
 #include "ui/rect.h"
 #include "ui/screen_reader_mode.h"
 #include "ui/ui_utility.h"
@@ -111,12 +115,28 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/qt/qt_common_adapters.h"
 
 #include <QtCore/QMimeData>
+#include <QtGui/QShortcut>
 #include <QtGui/QTextBlock>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QTextEdit>
 
 namespace Dialogs {
 namespace {
+
+[[nodiscard]] const style::IconButton &TopBarIconButtonStyle() {
+	static const auto result = [] {
+		auto st = st::dialogsMenuToggle;
+		st.width = st::dialogsCalendar.width;
+		st.height = st::dialogsMenuToggle.height;
+		st.iconPosition = QPoint(-1, -1);
+		st.rippleAreaSize = st::dialogsCalendar.width;
+		st.rippleAreaPosition = QPoint(
+			0,
+			(st.height - st.rippleAreaSize) / 2);
+		return st;
+	}();
+	return result;
+}
 
 [[nodiscard]] QString CleanSearchQuery(const QString &query) {
 	auto result = query;
@@ -259,7 +279,9 @@ Widget::Widget(
 , _lockUnlock(
 	_searchControls,
 	object_ptr<Ui::IconButton>(this, st::dialogsLock))
-, _unreadToggle(_searchControls, st::dialogsCalendar)
+, _unreadToggle(_searchControls, TopBarIconButtonStyle())
+, _archiveToggle(_searchControls, TopBarIconButtonStyle())
+, _gridSearchToggle(_searchControls, TopBarIconButtonStyle())
 , _addStory(
 	_searchControls,
 	object_ptr<Ui::IconButton>(this, st::dialogsAddStory))
@@ -292,6 +314,16 @@ Widget::Widget(
 			_childListPeerId.value(),
 			_childListShown.value(),
 			makeChildListShown)));
+	_inner->setupSelection(
+		this,
+		_searchControls,
+		[=] {
+			if (_inner->selecting()) {
+				setInnerFocus(true);
+			}
+			updateForceDisplayWide();
+			updateChatGridState();
+		});
 	controller->activeChatsFilter(
 	) | rpl::on_next([=](FilterId id) {
 		switchToChatsFilter(id);
@@ -320,6 +352,38 @@ Widget::Widget(
 					return open;
 				}) | rpl::to_empty));
 	}
+	if (_layout == Layout::Main) {
+		_chatGrid = MakuGram::ChatGrid::CreateGridWidget(this, controller);
+		_chatGrid->hide();
+		MakuGram::ChatGrid::Changes() | rpl::on_next([=] {
+			updateTopBarActionsVisibility(anim::type::instant);
+			updateControlsGeometry();
+		}, lifetime());
+		MakuGram::Settings::instance().unreadOnlyActiveChanges(
+		) | rpl::on_next([=] {
+			updateChatGridState();
+			crl::on_main(this, [=] {
+				updateChatGridState();
+			});
+		}, lifetime());
+		_search->changes() | rpl::on_next([=] {
+			updateChatGridState();
+		}, lifetime());
+	}
+	MakuGram::Settings::instance().disableReactionNotificationsChanges(
+	) | rpl::on_next([=] {
+		_inner->update();
+		if (_chatGrid) {
+			_chatGrid->update();
+		}
+	}, lifetime());
+	MakuGram::ChatGrid::ShowTypingInMiniaturesChanges(
+	) | rpl::on_next([=] {
+		_inner->update();
+		if (_chatGrid) {
+			_chatGrid->update();
+		}
+	}, lifetime());
 	_scrollToTop->raise();
 	_lockUnlock->toggle(false, anim::type::instant);
 	_addStory->toggle(false, anim::type::instant);
@@ -327,6 +391,7 @@ Widget::Widget(
 	_inner->updated(
 	) | rpl::on_next([=] {
 		listScrollUpdated();
+		updateChatGridState();
 	}, lifetime());
 
 	rpl::combine(
@@ -570,9 +635,10 @@ Widget::Widget(
 			_unreadToggle->setAccessibleName(active
 				? MakuGram::Tr::Get(QString::fromUtf8("Показать все чаты"), u"Show all chats"_q)
 				: MakuGram::Tr::Get(QString::fromUtf8("Только непрочитанные"), u"Unread only"_q));
-			_unreadToggle->setIconOverride(active
+			const auto icon = active
 				? &st::menuIconMarkRead
-				: &st::menuIconMarkUnread);
+				: &st::menuIconMarkUnread;
+			_unreadToggle->setIconOverride(icon, icon);
 		};
 		updateToggleState(MakuGram::Settings::instance().unreadOnlyActive());
 
@@ -580,6 +646,7 @@ Widget::Widget(
 			const auto active = !MakuGram::Settings::instance().unreadOnlyActive();
 			MakuGram::Settings::instance().setUnreadOnlyActive(active);
 			_inner->refreshUnreadOnly();
+			updateChatGridState();
 		});
 
 		MakuGram::Settings::instance().unreadOnlyActiveChanges(
@@ -593,6 +660,65 @@ Widget::Widget(
 		}, lifetime());
 	}
 
+	if (_archiveToggle) {
+		updateArchiveToggleState();
+		_archiveToggle->setClickedCallback([=] {
+			if (_openedFolder) {
+				controller->closeFolder();
+				return;
+			}
+			const auto mods = _archiveToggle->clickModifiers();
+			if (mods & Qt::ControlModifier) {
+				Ui::PreventDelayedActivation();
+				controller->showInNewWindow(Window::SeparateId(
+					Window::SeparateType::Archive,
+					&session()));
+				return;
+			}
+			controller->openFolder(session().data().folder(Data::Folder::kId));
+		});
+		Ui::SetupButtonContextMenu(
+			_archiveToggle,
+			&st::popupMenuWithIcons,
+			[=](not_null<Ui::PopupMenu*> menu) {
+				menu->addAction(
+					tr::lng_context_new_window(tr::now),
+					[=] {
+						Ui::PreventDelayedActivation();
+						controller->showInNewWindow(Window::SeparateId(
+							Window::SeparateType::Archive,
+							&session()));
+					},
+					&st::menuIconNewWindow);
+			});
+		MakuGram::Settings::instance().showArchiveButtonInTopBarChanges(
+		) | rpl::on_next([=] {
+			refreshTopBars();
+			updateControlsVisibility(true);
+			updateControlsGeometry();
+			updateArchiveToggleState();
+		}, lifetime());
+	}
+
+	if (_gridSearchToggle) {
+		_gridSearchToggle->setAccessibleName(tr::lng_dlg_filter(tr::now));
+		_gridSearchToggle->setIconOverride(
+			&st::menuIconSearch,
+			&st::menuIconSearch);
+		_gridSearchToggle->setClickedCallback([=] {
+			MakuGram::ChatGrid::ShowQuickSearchBox(controller);
+		});
+		_gridSearchToggle->hide();
+	}
+
+	_secretArchiveFolders = MakuGram::SecretFolders::CreateArchiveFoldersWidget(
+		this,
+		controller);
+	_secretArchiveFolders->hide();
+	MakuGram::SecretFolders::FoldersChanges() | rpl::on_next([=] {
+		updateControlsGeometry();
+	}, lifetime());
+
 	setupMainMenuToggle();
 	setupShortcuts();
 	if (_stories) {
@@ -602,6 +728,13 @@ Widget::Widget(
 
 	_searchForNarrowLayout->setAccessibleName(tr::lng_dlg_filter(tr::now));
 	_searchForNarrowLayout->setClickedCallback([=] {
+		if (_layout == Layout::Main
+			&& MakuGram::ChatGrid::IsEnabled()
+			&& MakuGram::ChatGrid::Columns() <= 3
+			&& !_childList) {
+			MakuGram::ChatGrid::ShowQuickSearchBox(controller);
+			return;
+		}
 		_search->setFocusFast();
 		if (_childList) {
 			controller->closeForum();
@@ -772,7 +905,7 @@ void Widget::setupSwipeBack() {
 		_swipeBackIconMirrored = false;
 		_swipeBackMirrored = false;
 		_swipeSearchTabs = false;
-		if (_childListShown.current()) {
+		if (_childListShown.current() || _inner->selecting()) {
 			return Ui::Controls::SwipeHandlerFinishData();
 		}
 		const auto isRightToLeft = data.direction == Qt::RightToLeft;
@@ -964,7 +1097,8 @@ void Widget::chosenRow(const ChosenRow &row) {
 		if (row.newWindow) {
 			controller()->showInNewWindow(
 				Window::SeparateId(topic),
-				row.message.fullId.msg);
+				row.message.fullId.msg,
+				params.highlight);
 		} else {
 			session().data().saveViewAsMessages(topic->forum(), false);
 			controller()->showThread(topic, row.message.fullId.msg, params);
@@ -1054,7 +1188,7 @@ void Widget::chosenRow(const ChosenRow &row) {
 			Window::SectionShow::Way::ClearStack);
 		params.highlight = Window::SearchHighlightId(_searchState.query);
 		if (row.newWindow) {
-			controller()->showInNewWindow(peer, showAtMsgId);
+			controller()->showInNewWindow(peer, showAtMsgId, params.highlight);
 			closeSuggestions();
 		} else {
 			controller()->showThread(history, showAtMsgId, params);
@@ -1591,11 +1725,24 @@ void Widget::setupSupportMode() {
 }
 
 void Widget::setupMainMenuToggle() {
-	_mainMenu.under->setClickedCallback([=] {
-		_mainMenu.toggle->clicked({}, Qt::LeftButton);
+	MakuGram::Settings::instance().recordActiveAccount(session().userId().bare);
+	_mainMenu.under->setAcceptBoth(true);
+	_mainMenu.under->addClickHandler([=](Qt::MouseButton button) {
+		if (button == Qt::RightButton) {
+			MakuGram::Settings::instance().switchToPreviousAccount();
+		} else {
+			_mainMenu.toggle->clicked({}, Qt::LeftButton);
+		}
 	});
 	_mainMenu.under->stackUnder(_mainMenu.toggle);
-	_mainMenu.toggle->setClickedCallback([=] { showMainMenu(); });
+	_mainMenu.toggle->setAcceptBoth(true);
+	_mainMenu.toggle->addClickHandler([=](Qt::MouseButton button) {
+		if (button == Qt::RightButton) {
+			MakuGram::Settings::instance().switchToPreviousAccount();
+		} else {
+			showMainMenu();
+		}
+	});
 	_mainMenu.toggle->setIsMenuButton(true);
 	_mainMenu.toggle->setAccessibleName(tr::lng_main_menu(tr::now));
 
@@ -1859,6 +2006,24 @@ void Widget::trackScroll(not_null<Ui::RpWidget*> widget) {
 }
 
 void Widget::setupShortcuts() {
+	const auto install = [=](not_null<QWidget*> target) {
+		const auto shortcut = Ui::CreateChild<QShortcut>(target);
+		shortcut->setKey(QKeySequence(Qt::SHIFT | Qt::Key_Space));
+		shortcut->setContext(Qt::WidgetShortcut);
+		shortcut->setAutoRepeat(false);
+		QObject::connect(
+			shortcut,
+			&QShortcut::activated,
+			this,
+			[=] { _inner->toggleChatByKey(Qt::ShiftModifier); });
+		return shortcut;
+	};
+	install(this);
+	const auto searchShortcut = install(_search->rawTextEdit());
+	_search->changes() | rpl::on_next([=] {
+		searchShortcut->setEnabled(_search->getLastText().isEmpty());
+	}, _search->lifetime());
+
 	Shortcuts::Requests(
 	) | rpl::filter([=] {
 		return isActiveWindow()
@@ -1869,15 +2034,28 @@ void Widget::setupShortcuts() {
 	}) | rpl::on_next([=](not_null<Shortcuts::Request*> request) {
 		using Command = Shortcuts::Command;
 
-		if (!controller()->activeChatCurrent()) {
+		const auto active = controller()->activeChatCurrent();
+		if (!active || _inner->selecting()) {
+			request->check(Command::ShowChatMenu, 1)
+			&& request->handle([=] {
+				Window::ActivateWindow(controller());
+				_inner->showPeerMenu();
+				return true;
+			});
+		}
+		if (!active) {
 			request->check(Command::Search) && request->handle([=] {
 				if (const auto forum = _openedForum) {
 					const auto history = forum->history();
 					controller()->searchInChat(history);
 					return true;
 				} else if (_openedFolder) {
-					if (!_subsectionTopBar->searchSetFocus()) {
-						controller()->searchInChat(_openedFolder);
+					if (_subsectionTopBar) {
+						if (!_subsectionTopBar->searchSetFocus()) {
+							controller()->searchInChat(_openedFolder);
+						}
+					} else if (!_childList && _search->isVisible()) {
+						_search->setFocus();
 					}
 					return true;
 				} else if (const auto community = _openedCommunity) {
@@ -1892,13 +2070,6 @@ void Widget::setupShortcuts() {
 					return true;
 				}
 				return false;
-			});
-			request->check(Command::ShowChatMenu, 1) && request->handle([=] {
-				if (_inner) {
-					Window::ActivateWindow(controller());
-					_inner->showPeerMenu();
-				}
-				return true;
 			});
 			request->check(Command::ShowChatPreview, 1)
 			&& request->handle([=] {
@@ -1940,19 +2111,20 @@ void Widget::updateControlsVisibility(bool fast) {
 	for (const auto &suggestions : _hidingSuggestions) {
 		suggestions->setVisible(!_showAnimation);
 	}
-	_scroll->setVisible(!suggestionsCoverList() && _hidingSuggestions.empty());
+	if (!_chatGrid || !MakuGram::ChatGrid::IsEnabled() || _layout != Layout::Main) {
+		_scroll->setVisible(!suggestionsCoverList() && _hidingSuggestions.empty());
+	}
+	updateChatGridState();
 	updateStoriesVisibility(fast
 		? anim::type::instant
 		: anim::type::normal);
-	if ((_openedFolder || _openedForum || _openedCommunity)
-		&& _searchHasFocus) {
+	if (usesSubsectionTopBar() && _searchHasFocus) {
 		setInnerFocus();
 	}
 	if (_updateTelegram) {
 		_updateTelegram->show();
 	}
-	_searchControls->setVisible(
-		!_openedFolder && !_openedForum && !_openedCommunity);
+	_searchControls->setVisible(!usesSubsectionTopBar());
 	if (_moreChatsBar) {
 		_moreChatsBar->show();
 	}
@@ -1963,7 +2135,7 @@ void Widget::updateControlsVisibility(bool fast) {
 		_chatFilters->setVisible(!_openedForum);
 	}
 	updateCommunityOverlaysVisibility();
-	if (_openedFolder || _openedForum || _openedCommunity) {
+	if (usesSubsectionTopBar()) {
 		_subsectionTopBar->show();
 		if (_forumTopShadow) {
 			_forumTopShadow->show();
@@ -2025,6 +2197,9 @@ void Widget::updateHasFocus(not_null<QWidget*> focused) {
 		|| (focused == _search->rawTextEdit());
 	if (_searchHasFocus != has) {
 		_searchHasFocus = has;
+		if (has) {
+			_inner->clearChatSelection();
+		}
 		if (_postponeProcessSearchFocusChange) {
 			return;
 		} else if (has) {
@@ -2113,6 +2288,10 @@ void Widget::processSearchFocusChange() {
 	updateCancelSearch();
 	updateForceDisplayWide();
 	updateSuggestions(anim::type::normal);
+	if (_layout == Layout::Main && MakuGram::ChatGrid::IsEnabled()) {
+		updateTopBarActionsVisibility(anim::type::instant);
+		updateControlsGeometry();
+	}
 }
 
 bool Widget::searchActive() const {
@@ -2121,7 +2300,8 @@ bool Widget::searchActive() const {
 
 void Widget::updateSuggestions(anim::type animated) {
 	const auto suggest = (searchActive() || _searchSuggestionsLocked)
-		&& !_searchState.inChat;
+		&& !_searchState.inChat
+		&& !_openedFolder;
 	if (_showAnimation
 		|| anim::Disabled()
 		|| !session().data().chatsListLoaded()) {
@@ -2155,7 +2335,10 @@ void Widget::updateSuggestions(anim::type animated) {
 			stopWidthAnimation();
 			storiesExplicitCollapse();
 			updateControlsVisibility();
-			_scroll->show();
+			if (!_chatGrid || !MakuGram::ChatGrid::IsEnabled() || _layout != Layout::Main) {
+				_scroll->show();
+			}
+			updateChatGridState();
 			if (wasTabsOnly) {
 				updateControlsGeometry();
 			}
@@ -2166,7 +2349,10 @@ void Widget::updateSuggestions(anim::type animated) {
 		_hidingSuggestions.clear();
 		stopWidthAnimation();
 		updateControlsVisibility();
-		_scroll->show();
+		if (!_chatGrid || !MakuGram::ChatGrid::IsEnabled() || _layout != Layout::Main) {
+			_scroll->show();
+		}
+		updateChatGridState();
 	} else if (suggest && !_suggestions) {
 		_hidingSuggestions.clear();
 		const auto tabsOnly = (_inner->state() != WidgetState::Default);
@@ -2256,6 +2442,9 @@ void Widget::updateSuggestions(anim::type animated) {
 		}
 		if (!tabsOnly) {
 			_scroll->hide();
+			if (_chatGrid) {
+				_chatGrid->hide();
+			}
 		}
 	} else {
 		if (suggest && _suggestions) {
@@ -2357,13 +2546,50 @@ void Widget::changeOpenedFolder(Data::Folder *folder, anim::type animated) {
 		controller()->closeForum();
 		_openedFolder = folder;
 		_inner->changeOpenedFolder(folder);
+		if (_chatGrid) {
+			_chatGrid->setFolder(folder);
+		}
 		if (_stories) {
-			_stories->setShowTitle(folder != nullptr);
+			_stories->setShowTitle(folder != nullptr && usesSubsectionTopBar());
 			storiesExplicitCollapse();
 		}
 		updateFrozenAccountBar();
 		updateTopBarSuggestions();
+		updateArchiveToggleState();
 	}, (folder != nullptr), animated);
+}
+
+bool Widget::usesTopBarArchiveButton() const {
+	return MakuGram::Settings::instance().showArchiveButtonInTopBar()
+		&& (_layout == Layout::Main)
+		&& !controller()->windowId().folder()
+		&& !controller()->windowId().forum()
+		&& !controller()->windowId().community();
+}
+
+bool Widget::usesSubsectionTopBar() const {
+	return (_openedForum != nullptr)
+		|| (_openedCommunity != nullptr)
+		|| (_openedFolder != nullptr && !usesTopBarArchiveButton());
+}
+
+void Widget::updateArchiveToggleState() {
+	if (!_archiveToggle) {
+		return;
+	}
+	const auto inArchive = (_openedFolder != nullptr);
+	_archiveToggle->setAccessibleName(inArchive
+		? MakuGram::Tr::Get(QString::fromUtf8("Вернуться к чатам"), u"Back to chats"_q)
+		: tr::lng_archived_name(tr::now));
+	if (inArchive) {
+		_archiveToggle->setIconOverride(
+			&st::infoTopBarBackIcon,
+			&st::infoTopBarBackIconOver);
+	} else {
+		_archiveToggle->setIconOverride(
+			&st::menuIconArchiveOpen,
+			&st::menuIconArchiveOpen);
+	}
 }
 
 void Widget::storiesExplicitCollapse() {
@@ -2451,7 +2677,7 @@ void Widget::hideChildList() {
 }
 
 void Widget::refreshTopBars() {
-	if (_openedFolder || _openedForum || _openedCommunity) {
+	if (usesSubsectionTopBar()) {
 		if (!_subsectionTopBar) {
 			_subsectionTopBar.create(this, controller());
 			if (_stories) {
@@ -2576,7 +2802,19 @@ void Widget::refreshTopBars() {
 }
 
 void Widget::showSearchInTopBar(anim::type animated) {
-	Expects(_subsectionTopBar != nullptr);
+	if (!_subsectionTopBar) {
+		if (_layout == Layout::Main
+			&& MakuGram::ChatGrid::IsEnabled()
+			&& MakuGram::ChatGrid::EffectiveColumns() <= 3
+			&& !searchInPeer()
+			&& !usesSubsectionTopBar()) {
+			MakuGram::ChatGrid::ShowQuickSearchBox(controller());
+			return;
+		}
+		_search->show();
+		_search->setFocus();
+		return;
+	}
 
 	_subsectionTopBar->toggleSearch(true, animated);
 	updateForceDisplayWide();
@@ -2827,6 +3065,42 @@ QPixmap Widget::grabNonNarrowScrollFrame() {
 	auto scrollGeometry = _scroll->geometry();
 	const auto top = _searchControls->y() + _searchControls->height();
 	const auto skip = scrollGeometry.y() - top;
+	const auto useGridFrame = (_layout == Layout::Main)
+		&& MakuGram::ChatGrid::IsEnabled()
+		&& _chatGrid
+		&& !_openedForum
+		&& !_openedCommunity
+		&& !_inner->selecting()
+		&& _searchState.query.isEmpty()
+		&& !searchInPeer();
+	if (useGridFrame) {
+		const auto grabSize = QSize(
+			scrollGeometry.width(),
+			skip + scrollGeometry.height());
+		auto image = QImage(
+			grabSize * style::DevicePixelRatio(),
+			QImage::Format_ARGB32_Premultiplied);
+		image.setDevicePixelRatio(style::DevicePixelRatio());
+		image.fill(Qt::transparent);
+		{
+			QPainter p(&image);
+			Ui::RenderWidget(
+				p,
+				this,
+				QPoint(),
+				QRect(0, top, scrollGeometry.width(), skip));
+			if (_chatFilters) {
+				Ui::RenderWidget(
+					p,
+					_chatFilters,
+					QPoint(0, skip - _chatFilters->height()));
+			}
+			_chatGrid->setGeometry(scrollGeometry);
+			Ui::SendPendingMoveResizeEvents(_chatGrid);
+			Ui::RenderWidget(p, _chatGrid, QPoint(0, skip));
+		}
+		return Ui::PixmapFromImage(std::move(image));
+	}
 	auto wideGeometry = QRect(
 		scrollGeometry.x(),
 		scrollGeometry.y(),
@@ -2876,6 +3150,9 @@ void Widget::startWidthAnimation() {
 	}
 	_widthAnimationCache = grabNonNarrowScrollFrame();
 	_scroll->hide();
+	if (_chatGrid) {
+		_chatGrid->hide();
+	}
 	if (_frozenAccountBar) {
 		_frozenAccountBar->hide();
 	}
@@ -2888,7 +3165,10 @@ void Widget::startWidthAnimation() {
 void Widget::stopWidthAnimation() {
 	_widthAnimationCache = QPixmap();
 	if (!_showAnimation) {
-		_scroll->setVisible(!suggestionsCoverList());
+		if (!_chatGrid || !MakuGram::ChatGrid::IsEnabled() || _layout != Layout::Main) {
+			_scroll->setVisible(!suggestionsCoverList());
+		}
+		updateChatGridState();
 		if (_frozenAccountBar) {
 			_frozenAccountBar->setVisible(!suggestionsCoverList());
 		}
@@ -3011,6 +3291,9 @@ void Widget::startSlideAnimation(
 		suggestions->setVisible(false);
 	}
 	_scroll->hide();
+	if (_chatGrid) {
+		_chatGrid->hide();
+	}
 	if (_stories) {
 		_stories->setToggledHidden(true, false);
 	}
@@ -3076,6 +3359,10 @@ void Widget::escape() {
 }
 
 void Widget::escape(CancelSearchOptions options) {
+	if (_inner->selecting()) {
+		_inner->clearChatSelection();
+		return;
+	}
 	if (!cancelSearch(options)) {
 		if (const auto forum = controller()->shownForum().current()) {
 			const auto id = controller()->windowId();
@@ -3238,6 +3525,7 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
 			process->nextRate = 0;
 			process->full = false;
 			_migratedProcess.full = false;
+			_migratedProcess.lastId = 0;
 			cancelSearchRequest();
 			searchReceived(fromStartType, i->second, process, true);
 			result = true;
@@ -3260,6 +3548,7 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
 		process->nextRate = 0;
 		process->full = false;
 		_migratedProcess.full = false;
+		_migratedProcess.lastId = 0;
 		cancelSearchRequest();
 		if (inPeer) {
 			const auto topic = searchInTopic();
@@ -3421,6 +3710,7 @@ void Widget::searchMessages(SearchState state) {
 			_subsectionTopBar->toggleSearch(true, anim::type::normal);
 		}
 	} else {
+		_search->show();
 		_search->setFocus();
 	}
 }
@@ -3539,6 +3829,7 @@ void Widget::searchMore() {
 					searchReceived(type, result, process);
 					if (weak && _historiesRequest == historiesRequest) {
 						_historiesRequest = 0;
+						listScrollUpdated();
 					}
 					finish();
 				}).fail([=](const MTP::Error &error) {
@@ -3597,6 +3888,7 @@ void Widget::searchMore() {
 				searchReceived(type, result, &_migratedProcess);
 				if (weak && _historiesRequest == historiesRequest) {
 					_historiesRequest = 0;
+					listScrollUpdated();
 				}
 				finish();
 			}).fail([=](const MTP::Error &error) {
@@ -3850,8 +4142,7 @@ void Widget::dragEnterEvent(QDragEnterEvent *e) {
 
 	const auto data = e->mimeData();
 	_dragInScroll = false;
-	_dragForward = !controller()->adaptive().isOneColumn()
-		&& data->hasFormat(u"application/x-td-forward"_q);
+	_dragForward = data->hasFormat(u"application/x-td-forward"_q);
 	if (_dragForward) {
 		e->setDropAction(Qt::CopyAction);
 		e->accept();
@@ -3963,7 +4254,8 @@ void Widget::dragLeaveEvent(QDragLeaveEvent *e) {
 }
 
 void Widget::updateDragInScroll(bool inScroll) {
-	if (_dragInScroll != inScroll) {
+	if (!controller()->adaptive().isOneColumn()
+		&& _dragInScroll != inScroll) {
 		_dragInScroll = inScroll;
 		if (_dragInScroll) {
 			controller()->content()->showDragForwardInfo();
@@ -4082,6 +4374,12 @@ QString Widget::validateSearchQuery() {
 void Widget::applySearchUpdate() {
 	auto copy = _searchState;
 	copy.query = validateSearchQuery();
+	if (_openedFolder
+		&& !copy.inChat
+		&& copy.tab == ChatSearchTab::MyMessages
+		&& !copy.query.isEmpty()) {
+		copy.tab = ChatSearchTab::Archive;
+	}
 	if (Ui::ScreenReaderModeActive() && !copy.query.isEmpty()) {
 		_searchEngaged = true;
 	}
@@ -4106,6 +4404,7 @@ void Widget::updateForceDisplayWide() {
 		return;
 	}
 	controller()->setChatsForceDisplayWide(_searchHasFocus
+		|| _inner->selecting()
 		|| (_subsectionTopBar && _subsectionTopBar->searchHasFocus())
 		|| _searchSuggestionsLocked
 		|| !_searchState.query.isEmpty()
@@ -4488,6 +4787,9 @@ bool Widget::applySearchState(SearchState state) {
 		_subsectionTopBar->toggleSearch(true, anim::type::normal);
 	}
 	updateForceDisplayWide();
+	if (_layout == Layout::Main && MakuGram::ChatGrid::IsEnabled()) {
+		MakuGram::ChatGrid::SetTemporaryMinColumns(searchInPeer() ? 5 : 0);
+	}
 	applySearchUpdate();
 	return true;
 }
@@ -4652,9 +4954,18 @@ void Widget::updateTopBarActionsVisibility(anim::type animated) {
 	if (_showAnimation) {
 		return;
 	}
+	const auto hideSearchForGrid = (_layout == Layout::Main)
+		&& MakuGram::ChatGrid::IsEnabled()
+		&& (MakuGram::ChatGrid::EffectiveColumns() <= 3)
+		&& !usesSubsectionTopBar()
+		&& !_searchHasFocus
+		&& _searchState.query.isEmpty()
+		&& _search->getLastText().isEmpty()
+		&& !searchInPeer();
 	const auto hiddenInstant = _openedForum
 		|| showingSuggestionsDuringWidthAnimation()
-		|| _childList;
+		|| _childList
+		|| hideSearchForGrid;
 	const auto hiddenAnimated = searchHidesTopBarContent();
 	const auto hasStories = _stories && !_stories->empty();
 	const auto lockHiddenInstant = hiddenInstant
@@ -4744,22 +5055,38 @@ void Widget::updateControlsGeometry() {
 		_narrowWidth,
 		_childListShown.current());
 	const auto smallw = st::columnMinimalWidthLeft - _narrowWidth;
-	const auto narrowRatio = (ratiow < smallw)
+	const auto tileGridActive = (_layout == Layout::Main)
+		&& MakuGram::ChatGrid::IsEnabled();
+	const auto hideSearchForGrid = tileGridActive
+		&& (MakuGram::ChatGrid::EffectiveColumns() <= 3)
+		&& !usesSubsectionTopBar()
+		&& !_searchHasFocus
+		&& _searchState.query.isEmpty()
+		&& _search->getLastText().isEmpty()
+		&& !searchInPeer();
+	const auto narrowRatio = tileGridActive
+		? 0.
+		: (ratiow < smallw)
 		? ((smallw - ratiow) / float64(smallw - _narrowWidth))
 		: 0.;
 
 	const auto showUnreadBtn = MakuGram::Settings::instance().showUnreadFilterButton();
 	const auto unreadWidth = (showUnreadBtn && _unreadToggle) ? _unreadToggle->width() : 0;
+	const auto showArchiveBtn = usesTopBarArchiveButton();
+	const auto archiveWidth = (showArchiveBtn && _archiveToggle) ? _archiveToggle->width() : 0;
 	auto filterLeft = (controller()->filtersWidth()
 		? st::dialogsFilterSkip
 		: (st::dialogsFilterPadding.x() + _mainMenu.toggle->width()))
 		+ st::dialogsFilterPadding.x()
 		+ unreadWidth;
 	const auto filterRight = st::dialogsFilterSkip
-		+ st::dialogsFilterPadding.x();
-	const auto filterWidth = std::max(ratiow, smallw)
-		- filterLeft
-		- filterRight;
+		+ st::dialogsFilterPadding.x()
+		+ (archiveWidth > 0 ? (archiveWidth + st::dialogsFilterSkip) : 0);
+	const auto filterWidth = tileGridActive
+		? std::max(style::ConvertScale(40), ratiow - filterLeft - filterRight)
+		: (std::max(ratiow, smallw)
+			- filterLeft
+			- filterRight);
 	const auto filterAreaHeight = st::topBarHeight;
 	_searchControls->setGeometry(0, filterAreaTop, ratiow, filterAreaHeight);
 	if (_subsectionTopBar) {
@@ -4771,6 +5098,7 @@ void Widget::updateControlsGeometry() {
 
 	auto filterTop = (filterAreaHeight - _search->height()) / 2;
 	filterLeft = anim::interpolate(filterLeft, _narrowWidth, narrowRatio);
+	_search->setVisible(!hideSearchForGrid && (_childListShown.current() < 1.));
 	_search->setGeometryToLeft(
 		filterLeft,
 		filterTop,
@@ -4789,22 +5117,74 @@ void Widget::updateControlsGeometry() {
 		_mainMenu.toggle->y()
 			+ _mainMenu.toggle->height()
 			+ st::dialogsFilterPadding.y());
-	const auto searchLeft = anim::interpolate(
-		-_searchForNarrowLayout->width(),
-		(_narrowWidth - _searchForNarrowLayout->width()) / 2,
-		narrowRatio);
-	_searchForNarrowLayout->moveToLeft(
-		searchLeft,
-		st::dialogsFilterPadding.y());
+
+	const auto compactLeftStart = controller()->filtersWidth()
+		? st::dialogsFilterPadding.x()
+		: (st::dialogsFilterPadding.x() + _mainMenu.toggle->width() + st::dialogsFilterSkip);
+	auto compactCenterLeftBound = controller()->filtersWidth()
+		? 0
+		: (st::dialogsFilterPadding.x() + _mainMenu.toggle->width());
+	auto compactCenterRightBound = ratiow;
 
 	if (_unreadToggle) {
 		const auto unreadVisible = showUnreadBtn && (narrowRatio < 0.5);
 		_unreadToggle->setVisible(unreadVisible);
 		if (unreadVisible) {
+			const auto ux = hideSearchForGrid
+				? compactLeftStart
+				: (filterLeft - unreadWidth - st::dialogsFilterSkip);
 			_unreadToggle->moveToLeft(
-				filterLeft - unreadWidth,
-				st::dialogsFilterPadding.y());
+				ux,
+				(filterAreaHeight - _unreadToggle->height()) / 2);
+			if (hideSearchForGrid) {
+				compactCenterLeftBound = ux + _unreadToggle->width();
+			}
 		}
+	}
+
+	if (_archiveToggle) {
+		const auto archiveVisible = showArchiveBtn && (narrowRatio < 0.5);
+		_archiveToggle->setVisible(archiveVisible);
+		if (archiveVisible) {
+			const auto ax = hideSearchForGrid
+				? std::max(compactLeftStart + unreadWidth, ratiow - st::dialogsFilterPadding.x() - archiveWidth)
+				: (filterLeft + filterWidth + st::dialogsFilterSkip);
+			_archiveToggle->moveToLeft(
+				ax,
+				(filterAreaHeight - _archiveToggle->height()) / 2);
+			if (hideSearchForGrid) {
+				compactCenterRightBound = ax;
+			}
+		}
+	}
+
+	if (hideSearchForGrid) {
+		_searchForNarrowLayout->setIconOverride(nullptr, nullptr);
+		_searchForNarrowLayout->setVisible(false);
+		if (_gridSearchToggle) {
+			_gridSearchToggle->setVisible(true);
+			const auto sw = _gridSearchToggle->width();
+			const auto sh = _gridSearchToggle->height();
+			const auto minX = compactCenterLeftBound;
+			const auto maxX = std::max(minX, compactCenterRightBound - sw);
+			const auto centeredX = std::clamp((ratiow - sw) / 2, minX, maxX);
+			_gridSearchToggle->moveToLeft(
+				centeredX,
+				(filterAreaHeight - sh) / 2);
+		}
+	} else {
+		if (_gridSearchToggle) {
+			_gridSearchToggle->setVisible(false);
+		}
+		_searchForNarrowLayout->setIconOverride(nullptr, nullptr);
+		_searchForNarrowLayout->setVisible(controller()->filtersWidth() > 0);
+		const auto searchLeft = anim::interpolate(
+			-_searchForNarrowLayout->width(),
+			(_narrowWidth - _searchForNarrowLayout->width()) / 2,
+			narrowRatio);
+		_searchForNarrowLayout->moveToLeft(
+			searchLeft,
+			st::dialogsFilterPadding.y());
 	}
 
 	auto right = filterLeft + filterWidth;
@@ -4821,6 +5201,9 @@ void Widget::updateControlsGeometry() {
 	const auto added = (st::dialogsFilter.heightMin - storiesHeight) / 2;
 	if (_stories) {
 		const auto inFolderTitle = _openedFolder && _subsectionTopBar;
+		const auto storiesRightEdge = (archiveWidth > 0)
+			? (std::min(filterLeft + filterWidth, ratiow - filterRight) - st::dialogsFilterSkip)
+			: (filterLeft + filterWidth);
 		const auto storiesLeft = inFolderTitle
 			? anim::interpolate(
 				(_subsectionTopBar->titleLeft()
@@ -4828,7 +5211,7 @@ void Widget::updateControlsGeometry() {
 					- st::dialogsStories.photoLeft),
 				_narrowWidth,
 				narrowRatio)
-			: (filterLeft + filterWidth);
+			: storiesRightEdge;
 		_stories->setLayoutConstraints(
 			{ storiesLeft, filterTop + added },
 			inFolderTitle ? style::al_left : style::al_right,
@@ -4928,19 +5311,37 @@ void Widget::updateControlsGeometry() {
 				&& !searchInPeer())
 				? (_chatFilters->height() * (1. - narrowRatio))
 				: 0);
+		const auto showSecretFolders = (_secretArchiveFolders != nullptr)
+			&& (_openedFolder != nullptr)
+			&& _searchState.query.isEmpty()
+			&& !_openedForum
+			&& !_searchState.community
+			&& !searchInPeer()
+			&& (_secretArchiveFolders->height() > 0);
+		const auto secretFoldersH = showSecretFolders ? _secretArchiveFolders->height() : 0;
+		if (_secretArchiveFolders) {
+			_secretArchiveFolders->setVisible(showSecretFolders);
+			if (showSecretFolders) {
+				_secretArchiveFolders->setGeometry(0, scrollTop, scrollWidth, secretFoldersH);
+				_secretArchiveFolders->raise();
+			}
+		}
 		const auto tabsSkip = (_suggestions && _suggestions->tabsOnly())
 			? _suggestions->tabsHeight()
 			: 0;
 		if (tabsSkip) {
-			_suggestions->setGeometry(0, scrollTop, scrollWidth, tabsSkip);
+			_suggestions->setGeometry(0, scrollTop + secretFoldersH, scrollWidth, tabsSkip);
 		}
-		const auto scrollHeight = height() - scrollTop - tabsSkip - bottomSkip;
+		const auto scrollHeight = height() - scrollTop - secretFoldersH - tabsSkip - bottomSkip;
 		const auto wasScrollHeight = _scroll->height();
 		_scroll->setGeometry(
 			0,
-			scrollTop + tabsSkip,
+			scrollTop + secretFoldersH + tabsSkip,
 			scrollWidth,
 			scrollHeight);
+		if (_chatGrid) {
+			_chatGrid->setGeometry(_scroll->geometry());
+		}
 		if (_chatsFilterSlideCanvas) {
 			_chatsFilterSlideCanvas->setGeometry(_scroll->rect());
 		}
@@ -4949,6 +5350,7 @@ void Widget::updateControlsGeometry() {
 		}
 	};
 	_updateScrollGeometryCached();
+	updateChatGridState();
 
 	if (suggestionsCoverList()) {
 		_suggestions->setGeometry(
@@ -4978,6 +5380,39 @@ void Widget::updateControlsGeometry() {
 			_topDelta);
 		const auto line = st::lineWidth;
 		_childListShadow->setGeometry(childx - line, 0, line, childh);
+	}
+}
+
+void Widget::updateChatGridState() {
+	if (!_chatGrid) {
+		return;
+	}
+	const auto showGrid = MakuGram::ChatGrid::IsEnabled()
+		&& (_layout == Layout::Main)
+		&& !_showAnimation
+		&& _widthAnimationCache.isNull()
+		&& !_inner->selecting()
+		&& !_openedForum
+		&& !_openedCommunity
+		&& _searchState.query.isEmpty()
+		&& _search->getLastText().isEmpty()
+		&& !_searchState.community
+		&& !searchInPeer()
+		&& !suggestionsCoverList()
+		&& _hidingSuggestions.empty()
+		&& ((_inner->state() == WidgetState::Default)
+			|| MakuGram::Settings::instance().unreadOnlyActive());
+	if (showGrid) {
+		_chatGrid->setGeometry(_scroll->geometry());
+		_chatGrid->show();
+		_scroll->hide();
+	} else {
+		_chatGrid->hide();
+		_scroll->setVisible(
+			!_showAnimation
+			&& _widthAnimationCache.isNull()
+			&& !suggestionsCoverList()
+			&& _hidingSuggestions.empty());
 	}
 }
 
@@ -5044,6 +5479,16 @@ void Widget::inputMethodEvent(QInputMethodEvent *e) {
 
 	if (!isGettingInput || _postponeProcessSearchFocusChange) {
 		Window::AbstractSectionWidget::inputMethodEvent(e);
+		return;
+	}
+
+	if (e->commitString() == u" "_q
+		&& e->preeditString().isEmpty()
+		&& cursor.block().layout()->preeditAreaText().isEmpty()
+		&& !e->replacementLength()
+		&& (base::IsShiftPressed() || _inner->selecting())
+		&& _inner->toggleChatByKey(QGuiApplication::keyboardModifiers())) {
+		e->accept();
 		return;
 	}
 
@@ -5333,6 +5778,9 @@ bool Widget::cancelSearch(CancelSearchOptions options) {
 }
 
 Widget::~Widget() {
+	if (_layout == Layout::Main) {
+		MakuGram::ChatGrid::SetTemporaryMinColumns(0);
+	}
 	cancelSearchRequest();
 
 	// Destructor may hide the bar and attempt to double-destroy it.

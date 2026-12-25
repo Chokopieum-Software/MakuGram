@@ -235,7 +235,8 @@ class AccountsList final {
 public:
 	AccountsList(
 		not_null<Ui::VerticalLayout*> container,
-		not_null<Window::SessionController*> controller);
+		not_null<Window::SessionController*> controller,
+		bool inMainMenu = false);
 
 	[[nodiscard]] rpl::producer<> closeRequests() const;
 	[[nodiscard]] Ui::RpWidget *addAccountButton() const;
@@ -248,6 +249,7 @@ private:
 
 	const not_null<Window::SessionController*> _controller;
 	const not_null<Ui::VerticalLayout*> _outer;
+	const bool _inMainMenu = false;
 	int _outerIndex = 0;
 
 	Ui::SlideWrap<Ui::SettingsButton> *_addAccount = nullptr;
@@ -981,9 +983,11 @@ void SetupAccountsWrap(
 
 AccountsList::AccountsList(
 	not_null<Ui::VerticalLayout*> container,
-	not_null<Window::SessionController*> controller)
+	not_null<Window::SessionController*> controller,
+	bool inMainMenu)
 : _controller(controller)
 , _outer(container)
+, _inMainMenu(inMainMenu)
 , _outerIndex(container->count()) {
 	setup();
 }
@@ -1036,6 +1040,17 @@ void AccountsList::setup() {
 		}
 		rebuild();
 	}, _outer->lifetime());
+
+	if (_inMainMenu) {
+		MakuGram::Settings::instance().hideAddAccountButtonChanges(
+		) | rpl::on_next([=] {
+			const auto count = int(_controller->session().domain().orderedAccounts().size());
+			const auto hideAdd = MakuGram::Settings::instance().hideAddAccountButton();
+			_addAccount->toggle(
+				!hideAdd && (count < ::Main::Domain::kPremiumMaxAccounts),
+				anim::type::instant);
+		}, _outer->lifetime());
+	}
 }
 
 
@@ -1199,8 +1214,10 @@ void AccountsList::rebuild() {
 		premiumLimit,
 		std::max(1, count - premiumLimit));
 
+	const auto hideAdd = _inMainMenu
+		&& MakuGram::Settings::instance().hideAddAccountButton();
 	_addAccount->toggle(
-		(count < ::Main::Domain::kPremiumMaxAccounts),
+		!hideAdd && (count < ::Main::Domain::kPremiumMaxAccounts),
 		anim::type::instant);
 
 	_reorder->start();
@@ -1478,14 +1495,44 @@ Type InformationId() {
 
 AccountsEvents SetupAccounts(
 		not_null<Ui::VerticalLayout*> container,
-		not_null<Window::SessionController*> controller) {
+		not_null<Window::SessionController*> controller,
+		bool inMainMenu) {
 	const auto list = container->lifetime().make_state<AccountsList>(
 		container,
-		controller);
+		controller,
+		inMainMenu);
 	return {
 		.closeRequests = list->closeRequests(),
 		.addAccountButton = list->addAccountButton(),
 	};
+}
+
+void AddAccountFromMenu(
+		not_null<Window::SessionController*> controller,
+		bool newWindow) {
+	const auto environment = MTP::Environment::Production;
+	auto &domain = controller->session().domain();
+	domain.removeRedundantAccounts();
+
+	auto found = false;
+	for (const auto &[index, account] : domain.accounts()) {
+		const auto raw = account.get();
+		if (!raw->sessionExists()
+			&& raw->mtp().environment() == environment) {
+			found = true;
+		}
+	}
+	if (!found && domain.accounts().size() >= domain.maxAccounts()) {
+		controller->show(
+			Box(AccountsLimitBox, &controller->session()));
+	} else if (newWindow) {
+		domain.addActivated(environment, true);
+	} else {
+		controller->window().preventOrInvoke([=] {
+			Core::App().setActivePrimaryWindow(&controller->window());
+			controller->session().domain().addActivated(environment);
+		});
+	}
 }
 
 void UpdatePhotoLocally(not_null<UserData*> user, const QImage &image) {

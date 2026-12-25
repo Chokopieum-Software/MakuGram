@@ -14,6 +14,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/core_settings.h"
 #include "core/shortcuts.h"
 #include "core/ui_integration.h"
+#include "makugram/makugram_settings.h"
+#include <QtWidgets/QMenu>
 #include "data/stickers/data_custom_emoji.h"
 #include "data/data_document.h"
 #include "data/data_session.h"
@@ -137,6 +139,15 @@ constexpr auto kLinkProtocols = {
 //		&& IsGoodProtocol(protocolMatch.captured(1));
 //}
 
+[[nodiscard]] bool HasCustomEmojiTag(const TextWithTags::Tag &tag) {
+	for (const auto &part : TextUtilities::SplitTags(tag.id)) {
+		if (Ui::InputField::IsCustomEmojiLink(part)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void EditLinkBox(
 		not_null<Ui::GenericBox*> box,
 		std::shared_ptr<Main::SessionShow> show,
@@ -169,9 +180,24 @@ void EditLinkBox(
 			content,
 			fieldSt,
 			Ui::InputField::Mode::SingleLine,
-			tr::lng_formatting_link_text(),
-			startText),
+			tr::lng_formatting_link_text()),
 		st::markdownLinkFieldPadding);
+	auto label = startText;
+	if (std::ranges::any_of(label.tags, HasCustomEmojiTag)) {
+		text->setCustomTextContext(
+			Core::TextContext({ .session = &show->session() }),
+			[] { return On(PowerSaving::kEmojiChat); },
+			[] { return On(PowerSaving::kChatSpoiler); });
+		for (auto &tag : label.tags) {
+			tag.id = TextUtilities::TagWithRemoved(
+				tag.id,
+				Ui::InputField::kTagBlockquoteCollapsed);
+		}
+		label.tags.removeIf([](const TextWithTags::Tag &tag) {
+			return tag.id.isEmpty();
+		});
+	}
+	text->setTextWithTags(label, Ui::InputField::HistoryAction::Clear);
 	text->setInstantReplaces(Ui::InstantReplaces::Default());
 	text->setInstantReplacesEnabled(
 		Core::App().settings().replaceEmojiValue(),
@@ -459,6 +485,14 @@ Fn<bool(
 				Fn<void(const TextWithTags &, const QString &)>>(
 					std::move(callback));
 			const auto savedText = std::make_shared<TextWithTags>(text);
+			const auto max = [] {
+				constexpr auto kMax = TimeId(2114380800);
+				constexpr auto kLimit = 1098 * 86400; // Server rejects later.
+
+				return TimeId(std::min(
+					int64(base::unixtime::now()) + kLimit,
+					int64(kMax)));
+			};
 			const auto showDateTimeBox = [=](TimeId time) {
 				const auto dateBox = std::make_shared<
 					base::weak_qptr<Ui::GenericBox>>();
@@ -480,7 +514,7 @@ Fn<bool(
 						},
 						.min = [] { return TimeId(1); },
 						.time = time,
-						.max = [] { return TimeId(2114380800); },
+						.max = max,
 					}));
 			};
 			if (existingDate > 0) {
@@ -498,7 +532,7 @@ Fn<bool(
 							base::unixtime::serialize(midday));
 					},
 					.minDate = QDate(1970, 1, 1),
-					.maxDate = QDate(2036, 12, 31),
+					.maxDate = base::unixtime::parse(max()).date(),
 				}));
 			}
 			return true;
@@ -586,6 +620,211 @@ auto InitMessageFieldHandlers(MessageFieldHandlersArgs &&args)
 		field->setEditLanguageCallback(DefaultEditLanguageCallback(show));
 		InitSpellchecker(show, field, args.fieldStyle != nullptr);
 	}
+	field->addContextMenuHook([](Ui::InputField::ContextMenuRequest request) {
+		if (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) {
+			return;
+		}
+		const auto &mg = MakuGram::Settings::instance();
+		using Flag = MakuGram::Settings::ContextMenuFlag;
+		const auto menu = request.menu;
+		const auto fmtTitle = Ui::Integration::Instance().phraseFormattingTitle();
+		QAction *formattingAction = nullptr;
+
+		const auto matchStd = [](not_null<QAction*> a, const QString &objName, QKeySequence::StandardKey key, const QStringList &fallbacks) {
+			if (!objName.isEmpty() && a->objectName() == objName) {
+				return true;
+			}
+			if (key != QKeySequence::UnknownKey
+				&& !a->shortcut().isEmpty()
+				&& a->shortcut().matches(QKeySequence(key)) == QKeySequence::ExactMatch) {
+				return true;
+			}
+			auto clean = a->text().trimmed();
+			clean.remove('&');
+			const auto tabIdx = clean.indexOf('\t');
+			if (tabIdx >= 0) {
+				clean = clean.left(tabIdx).trimmed();
+			}
+			for (const auto &fb : fallbacks) {
+				if (clean.compare(fb, Qt::CaseInsensitive) == 0) {
+					return true;
+				}
+			}
+			return false;
+		};
+
+		const auto actions = menu->actions();
+		for (const auto action : actions) {
+			if (!action) {
+				continue;
+			}
+			if (action->menu() && action->text() == fmtTitle) {
+				formattingAction = action;
+				continue;
+			}
+			if (action->isSeparator()) {
+				continue;
+			}
+			bool shouldRemove = false;
+			if (mg.contextMenuHidden(Flag::TextUndo)
+				&& matchStd(action, u"edit-undo"_q, QKeySequence::Undo, { QString::fromUtf8("Отменить"), u"Undo"_q })) {
+				shouldRemove = true;
+			} else if (mg.contextMenuHidden(Flag::TextRedo)
+				&& matchStd(action, u"edit-redo"_q, QKeySequence::Redo, { QString::fromUtf8("Повторить"), u"Redo"_q })) {
+				shouldRemove = true;
+			} else if (mg.contextMenuHidden(Flag::TextCut)
+				&& matchStd(action, u"edit-cut"_q, QKeySequence::Cut, { QString::fromUtf8("Вырезать"), u"Cut"_q })) {
+				shouldRemove = true;
+			} else if (mg.contextMenuHidden(Flag::TextCopy)
+				&& matchStd(action, u"edit-copy"_q, QKeySequence::Copy, { QString::fromUtf8("Копировать"), u"Copy"_q })) {
+				shouldRemove = true;
+			} else if (mg.contextMenuHidden(Flag::TextPaste)
+				&& matchStd(action, u"edit-paste"_q, QKeySequence::Paste, { QString::fromUtf8("Вставить"), u"Paste"_q })) {
+				shouldRemove = true;
+			} else if (mg.contextMenuHidden(Flag::TextDelete)
+				&& matchStd(action, u"edit-delete"_q, QKeySequence::UnknownKey, { QString::fromUtf8("Удалить"), u"Delete"_q })) {
+				shouldRemove = true;
+			} else if (mg.contextMenuHidden(Flag::TextSelectAll)
+				&& matchStd(action, u"select-all"_q, QKeySequence::SelectAll, { QString::fromUtf8("Выбрать всё"), QString::fromUtf8("Выделить всё"), QString::fromUtf8("Выделить все"), u"Select All"_q })) {
+				shouldRemove = true;
+			}
+			if (shouldRemove) {
+				menu->removeAction(action);
+			}
+		}
+
+		if (formattingAction) {
+			if (const auto sub = formattingAction->menu()) {
+				auto &integration = Ui::Integration::Instance();
+				const auto normalizeText = [](QString s) {
+					s = s.trimmed();
+					s.remove('&');
+					const auto tabIdx = s.indexOf('\t');
+					if (tabIdx >= 0) {
+						s = s.left(tabIdx).trimmed();
+					}
+					return s;
+				};
+				const auto matchFmt = [&](not_null<QAction*> a, const QString &phrase, const QStringList &fallbacks) {
+					const auto clean = normalizeText(a->text());
+					if (!phrase.isEmpty() && clean.compare(normalizeText(phrase), Qt::CaseInsensitive) == 0) {
+						return true;
+					}
+					for (const auto &fb : fallbacks) {
+						if (clean.compare(fb, Qt::CaseInsensitive) == 0) {
+							return true;
+						}
+					}
+					return false;
+				};
+				const auto subActions = sub->actions();
+				for (const auto sa : subActions) {
+					if (!sa || sa->isSeparator()) {
+						continue;
+					}
+					bool hideFmt = false;
+					if (mg.contextMenuHidden(Flag::FmtBold)
+						&& matchFmt(sa, integration.phraseFormattingBold(), { QString::fromUtf8("Жирный"), u"Bold"_q })) {
+						hideFmt = true;
+					} else if (mg.contextMenuHidden(Flag::FmtItalic)
+						&& matchFmt(sa, integration.phraseFormattingItalic(), { QString::fromUtf8("Курсив"), u"Italic"_q })) {
+						hideFmt = true;
+					} else if (mg.contextMenuHidden(Flag::FmtUnderline)
+						&& matchFmt(sa, integration.phraseFormattingUnderline(), { QString::fromUtf8("Подчёркнутый"), QString::fromUtf8("Подчеркнутый"), u"Underline"_q })) {
+						hideFmt = true;
+					} else if (mg.contextMenuHidden(Flag::FmtStrikeOut)
+						&& matchFmt(sa, integration.phraseFormattingStrikeOut(), { QString::fromUtf8("Зачёркнутый"), QString::fromUtf8("Зачеркнутый"), u"Strikethrough"_q })) {
+						hideFmt = true;
+					} else if (mg.contextMenuHidden(Flag::FmtBlockquote)
+						&& matchFmt(sa, integration.phraseFormattingBlockquote(), { QString::fromUtf8("Цитата"), u"Quote"_q })) {
+						hideFmt = true;
+					} else if (mg.contextMenuHidden(Flag::FmtMonospace)
+						&& matchFmt(sa, integration.phraseFormattingMonospace(), { QString::fromUtf8("Моноширинный"), QString::fromUtf8("Моноширенный"), u"Monospace"_q })) {
+						hideFmt = true;
+					} else if (mg.contextMenuHidden(Flag::FmtSpoiler)
+						&& matchFmt(sa, integration.phraseFormattingSpoiler(), { QString::fromUtf8("Скрытый"), u"Spoiler"_q })) {
+						hideFmt = true;
+					} else if (mg.contextMenuHidden(Flag::FmtCreateLink)
+						&& (matchFmt(sa, integration.phraseFormattingLinkCreate(), { QString::fromUtf8("Добавить ссылку"), QString::fromUtf8("Создать ссылку"), u"Create Link"_q })
+							|| matchFmt(sa, integration.phraseFormattingLinkEdit(), { QString::fromUtf8("Изменить ссылку"), u"Edit Link"_q }))) {
+						hideFmt = true;
+					} else if (mg.contextMenuHidden(Flag::FmtDate)
+						&& matchFmt(sa, integration.phraseFormattingDate(), { QString::fromUtf8("Дата"), u"Date"_q })) {
+						hideFmt = true;
+					} else if (mg.contextMenuHidden(Flag::FmtClear)
+						&& matchFmt(sa, integration.phraseFormattingClear(), { QString::fromUtf8("Без форматирования"), QString::fromUtf8("Обычный"), u"Regular"_q, u"Clear formatting"_q })) {
+						hideFmt = true;
+					}
+					if (hideFmt) {
+						sub->removeAction(sa);
+					}
+				}
+				auto subCleaned = sub->actions();
+				bool subPrevSep = true;
+				for (const auto sa : subCleaned) {
+					if (sa->isSeparator()) {
+						if (subPrevSep) {
+							sub->removeAction(sa);
+						} else {
+							subPrevSep = true;
+						}
+					} else {
+						subPrevSep = false;
+					}
+				}
+				subCleaned = sub->actions();
+				while (!subCleaned.isEmpty() && subCleaned.last()->isSeparator()) {
+					sub->removeAction(subCleaned.last());
+					subCleaned.removeLast();
+				}
+				if (sub->actions().isEmpty()) {
+					menu->removeAction(formattingAction);
+					formattingAction = nullptr;
+				}
+			}
+		}
+
+		if (formattingAction
+			&& mg.hiddenTextActionsCount() >= 4
+			&& mg.promoteFormattingMenu()) {
+			if (const auto sub = formattingAction->menu()) {
+				const auto subActions = sub->actions();
+				menu->removeAction(formattingAction);
+				if (!subActions.isEmpty()) {
+					const auto currentFirst = menu->actions().isEmpty()
+						? nullptr
+						: menu->actions().first();
+					for (const auto sa : subActions) {
+						sub->removeAction(sa);
+						sa->setParent(menu);
+						menu->insertAction(currentFirst, sa);
+					}
+					if (currentFirst) {
+						menu->insertSeparator(currentFirst);
+					}
+				}
+			}
+		}
+
+		auto cleaned = menu->actions();
+		bool prevSep = true;
+		for (const auto action : cleaned) {
+			if (action->isSeparator()) {
+				if (prevSep) {
+					menu->removeAction(action);
+				} else {
+					prevSep = true;
+				}
+			} else {
+				prevSep = false;
+			}
+		}
+		cleaned = menu->actions();
+		while (!cleaned.isEmpty() && cleaned.last()->isSeparator()) {
+			menu->removeAction(cleaned.last());
+			cleaned.removeLast();
+		}
+	});
 	const auto style = std::make_shared<Ui::ChatStyle>(
 		session->colorIndicesValue());
 	field->setPreCache([=] {
@@ -1568,14 +1807,6 @@ TextSelection EditFieldSelection(
 		TextSelection selection) {
 	const auto data = text.text.constData();
 	const auto size = int(text.text.size());
-	const auto isCustomEmoji = [](const QString &id) {
-		for (const auto &tag : TextUtilities::SplitTags(id)) {
-			if (tag.startsWith(Ui::InputField::kCustomEmojiTagStart)) {
-				return true;
-			}
-		}
-		return false;
-	};
 	const auto fieldOffset = [&](int requested, bool isEnd) {
 		const auto offset = std::min(requested, size);
 		auto result = 0;
@@ -1584,7 +1815,7 @@ TextSelection EditFieldSelection(
 			auto length = 1;
 			auto collapsed = false;
 			for (const auto &tag : text.tags) {
-				if (tag.offset == p && isCustomEmoji(tag.id)) {
+				if (tag.offset == p && HasCustomEmojiTag(tag)) {
 					length = tag.length;
 					collapsed = true;
 					break;

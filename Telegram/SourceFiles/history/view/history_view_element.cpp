@@ -7,6 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_element.h"
 
+#include "makugram/makugram_recent_posts.h"
+#include "ui/delayed_activation.h"
+#include "window/window_separate_id.h"
+#include <QtGui/QGuiApplication>
+
 #include "api/api_read_metrics.h"
 #include "api/api_transcribes.h"
 #include "apiwrap.h"
@@ -1271,7 +1276,9 @@ Element::Element(
 	Flag serviceFlag)
 : _delegate(delegate)
 , _data(data)
-, _dateTime((IsItemScheduledUntilOnline(data) || data->shortcutId())
+, _dateTime(MakuGram::RecentPosts::IsRecentPostsDelegate(delegate)
+	? MakuGram::RecentPosts::ViewedDateTimeForPost(data).value_or(ItemDateTime(data))
+	: (IsItemScheduledUntilOnline(data) || data->shortcutId())
 	? QDateTime()
 	: ItemDateTime(data))
 , _text(st::msgMinWidth)
@@ -1320,7 +1327,8 @@ not_null<History*> Element::history() const {
 }
 
 PeerData *Element::displayFrom() const {
-	return (_context == Context::WelcomeMessages)
+	return (_context == Context::WelcomeMessages
+		|| MakuGram::RecentPosts::IsRecentPostsDelegate(_delegate))
 		? _data->history()->peer.get()
 		: _data->displayFrom();
 }
@@ -1354,6 +1362,11 @@ auto Element::contentColorCollectible() const
 }
 
 QDateTime Element::dateTime() const {
+	if (MakuGram::RecentPosts::IsRecentPostsDelegate(_delegate)) {
+		if (const auto viewed = MakuGram::RecentPosts::ViewedDateTimeForPost(_data)) {
+			return *viewed;
+		}
+	}
 	return _dateTime;
 }
 
@@ -1621,6 +1634,7 @@ ReplyKeyboard *Element::inlineReplyKeyboard() const {
 
 bool Element::hasCommentsButton() const {
 	return (_context != Context::MediaEditor)
+		&& !MakuGram::RecentPosts::IsRecentPostsDelegate(_delegate)
 		&& (_data->repliesAreComments() || _data->externalReply());
 }
 
@@ -2424,6 +2438,9 @@ bool Element::computeIsAttachToPrevious(not_null<Element*> previous) {
 				|| !item->from()->isChannel());
 	};
 	const auto item = data();
+	if (MakuGram::RecentPosts::IsRecentPostsDelegate(_delegate)) {
+		return false;
+	}
 	if (!Has<DateBadge>()
 		&& !Has<UnreadBar>()
 		&& !Has<ServicePreMessage>()
@@ -2502,6 +2519,35 @@ ClickHandlerPtr Element::fromLink() const {
 		return _fromLink;
 	}
 	const auto item = data();
+	if (MakuGram::RecentPosts::IsRecentPostsDelegate(_delegate)) {
+		const auto targetPeer = item->history()->peer;
+		const auto targetMsgId = item->id;
+		_fromLink = std::make_shared<LambdaClickHandler>([=](
+				ClickContext context) {
+			if (context.button != Qt::LeftButton) {
+				return;
+			}
+			const auto my = context.other.value<ClickHandlerContext>();
+			const auto session = &targetPeer->session();
+			if (const auto window = ContextOrSessionWindow(my, session)) {
+				if (QGuiApplication::keyboardModifiers() & Qt::ControlModifier) {
+					Ui::PreventDelayedActivation();
+					window->showInNewWindow(
+						Window::SeparateId(
+							Window::SeparateType::Chat,
+							targetPeer->owner().history(targetPeer)),
+						targetMsgId);
+				} else {
+					window->showPeerHistory(
+						targetPeer,
+						Window::SectionShow::Way::Forward,
+						targetMsgId);
+				}
+			}
+		});
+		_fromLink->setProperty(kPeerLinkPeerIdProperty, targetPeer->id.value);
+		return _fromLink;
+	}
 	if (const auto from = displayFrom()) {
 		_fromLink = std::make_shared<LambdaClickHandler>([=](
 				ClickContext context) {
@@ -2752,8 +2798,14 @@ void Element::setDisplayDate(bool displayDate) {
 	if (displayDate && !Has<DateBadge>()) {
 		AddComponents(DateBadge::Bit());
 		Get<DateBadge>()->init(
-			ItemDateText(item, (_flags & Flag::ScheduledUntilOnline)));
+			MakuGram::RecentPosts::IsRecentPostsDelegate(_delegate)
+				? langDayOfMonthFull(dateTime().date())
+				: ItemDateText(item, (_flags & Flag::ScheduledUntilOnline)));
 		setPendingResize();
+	} else if (displayDate
+		&& Has<DateBadge>()
+		&& MakuGram::RecentPosts::IsRecentPostsDelegate(_delegate)) {
+		Get<DateBadge>()->init(langDayOfMonthFull(dateTime().date()));
 	} else if (!displayDate && Has<DateBadge>()) {
 		RemoveComponents(DateBadge::Bit());
 		setPendingResize();
@@ -3958,29 +4010,45 @@ TextSelection FindSearchQueryHighlight(
 		QStringView lower) {
 	const auto inside = text.toLower();
 	const auto find = [&](QStringView part) {
-		auto skip = 0;
-		if (const auto from = inside.indexOf(part, skip); from >= 0) {
+		for (auto from = inside.indexOf(part); from >= 0
+			; from = inside.indexOf(part, from + 1)) {
 			if (!from || !inside[from - 1].isLetterOrNumber()) {
 				return int(from);
 			}
-			skip = from + 1;
 		}
 		return -1;
+	};
+	const auto selection = [&](int from, int till) {
+		if (inside.size() == text.size()) {
+			return TextSelection{ uint16(from), uint16(till) };
+		}
+		// toLower() makes U+0130 two units long, map back to the text.
+		auto original = 0;
+		auto lowered = 0;
+		const auto endpoint = [&](int offset) {
+			while (lowered < offset) {
+				lowered += (text[original++].unicode() == 0x130) ? 2 : 1;
+			}
+			return original;
+		};
+		const auto start = endpoint(from);
+		const auto end = endpoint(till);
+		return TextSelection{ uint16(start), uint16(end) };
 	};
 	if (const auto from = find(lower); from >= 0) {
 		const auto till = from + lower.size();
 		if (till >= inside.size()
 			|| !(inside.begin() + till)->isLetterOrNumber()) {
-			return { uint16(from), uint16(till) };
+			return selection(from, till);
 		}
 	}
 	const auto tillEndOfWord = [&](int from) {
 		for (auto till = from + 1; till != inside.size(); ++till) {
 			if (!inside[till].isLetterOrNumber()) {
-				return TextSelection{ uint16(from), uint16(till) };
+				return selection(from, till);
 			}
 		}
-		return TextSelection{ uint16(from), uint16(inside.size()) };
+		return selection(from, inside.size());
 	};
 	const auto words = Ui::Text::Words(lower);
 	for (const auto &word : words) {

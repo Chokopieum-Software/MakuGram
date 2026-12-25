@@ -8,11 +8,10 @@ mkdir -p out/ccache
 python3 .agents/skills/process-inbox/scripts/workspace.py build-wait
 docker run --rm -u "$(id -u):$(id -g)" \
     -v "$PWD:/usr/src/tdesktop" -v "$PWD/out/ccache:/var/cache/ccache" \
-    -e CONFIG=Debug -e CMAKE_BUILD_PARALLEL_LEVEL="${JOBS:-4}" \
+    -e CONFIG=Debug -e KEEP_GOING=1 -e CMAKE_BUILD_PARALLEL_LEVEL="${JOBS:-4}" \
     -e CCACHE_MAXSIZE=3G -e CCACHE_SLOPPINESS=pch_defines,time_macros \
     "$image" env -u CCACHE_DISABLE Telegram/build/docker/centos_env/build.sh \
     -DCMAKE_CONFIGURATION_TYPES=Debug \
-    -DCMAKE_MODULE_PATH=/usr/src/tdesktop/Telegram/build/flatpak \
     "-DCMAKE_C_FLAGS_DEBUG=-O0 -fpch-preprocess" \
     "-DCMAKE_CXX_FLAGS_DEBUG=-O0 -fpch-preprocess" \
     -DDESKTOP_APP_ENABLE_LTO=OFF \

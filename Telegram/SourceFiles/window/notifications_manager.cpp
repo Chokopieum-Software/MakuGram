@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/notifications_manager.h"
 
 #include "makugram/makugram_filter.h"
+#include "makugram/makugram_notifications.h"
 #include "makugram/makugram_settings.h"
 
 #include "api/api_reactions_notify_settings.h"
@@ -44,6 +45,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/audio/media_audio_track.h"
 #include "mtproto/mtproto_config.h"
 #include "platform/platform_notifications_manager.h"
+#include "storage/storage_account.h"
 #include "window/notifications_manager_default.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
@@ -206,6 +208,7 @@ void AppendToLocalDraft(
 			Data::WebPageDraft()));
 	} else {
 		existing->textWithTags = textWithTags;
+		existing->aiApplied = false;
 		existing->cursor = cursor;
 	}
 }
@@ -248,6 +251,9 @@ System::System()
 	settingsChanged(
 	) | rpl::on_next([=](ChangeType type) {
 		if (type == ChangeType::DesktopEnabled) {
+			if (Core::App().settings().desktopNotify()) {
+				MakuGram::Notifications::OnDesktopNotifyManuallyEnabled();
+			}
 			clearAll();
 		} else if (type == ChangeType::ViewParams) {
 			updateAll();
@@ -263,6 +269,10 @@ System::System()
 	 ) | rpl::on_next([=] {
 		createManager();
 	}, lifetime());
+
+	QTimer::singleShot(1500, [] {
+		MakuGram::Notifications::CheckAndScheduleUnmute();
+	});
 }
 
 void System::createManager() {
@@ -1563,6 +1573,7 @@ void Manager::notificationActivated(
 			AppendToLocalDraft(history, replyTo, draft);
 		};
 		if (typed && !shown) {
+			session->local().readDraftsWithCursors(history);
 			append();
 		}
 		const auto openSeparated = options.allowNewWindow

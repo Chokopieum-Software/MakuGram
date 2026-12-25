@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/send_files_box.h"
+#include "makugram/makugram_lang.h"
 #include "makugram/makugram_settings.h"
 
 #include "base/call_delayed.h"
@@ -35,6 +36,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_media_types.h"
 #include "data/data_peer_values.h" // Data::AmPremiumValue.
 #include "data/data_premium_limits.h"
+#include "data/data_session.h"
 #include "data/data_user.h"
 #include "editor/video/video_editor_layer.h"
 #include "editor/photo_editor_layer_widget.h"
@@ -42,6 +44,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/controls/history_view_compose_ai_button.h"
 #include "history/view/history_view_schedule_box.h"
 #include "history/history_drag_area.h"
+#include "history/history_item_helpers.h"
 #include "lang/lang_keys.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
@@ -59,6 +62,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/compose_ai_button_factory.h"
 #include "ui/controls/emoji_button.h"
 #include "ui/effects/scroll_content_shadow.h"
+#include "ui/layers/layer_widget.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/fields/number_input.h"
 #include "ui/widgets/menu/menu_multiline_action.h"
@@ -745,6 +749,9 @@ SendFilesBox::SendFilesBox(QWidget*, SendFilesBoxDescriptor &&descriptor)
 , _check(std::move(descriptor.check))
 , _confirmedCallback(std::move(descriptor.confirmed))
 , _cancelledCallback(std::move(descriptor.cancelled))
+, _price(_list.price)
+, _priceOnHide(_list.price)
+, _invertCaption(_list.invertCaption)
 , _caption(
 	this,
 	_st.files.caption,
@@ -755,6 +762,9 @@ SendFilesBox::SendFilesBox(QWidget*, SendFilesBoxDescriptor &&descriptor)
 , _inner(
 	_scroll->setOwnedWidget(
 		object_ptr<Ui::VerticalLayout>(_scroll.data()))) {
+	_expandedWindow = MakuGram::Settings::instance().expandMediaSendDialog();
+	setProperty("makugram_expanded", _expandedWindow);
+	_inner->setProperty("makugram_expanded", _expandedWindow);
 	setReplyTo(descriptor.replyTo);
 	enqueueNextPrepare();
 }
@@ -770,10 +780,15 @@ void SendFilesBox::setReplyTo(FullReplyTo replyTo) {
 		return;
 	}
 	_replyTo = replyTo;
+	_dismissedReplyId = FullMsgId();
+	_privateReplyHiding = false;
 	if (_replyHeader) {
 		_replyHeader = nullptr;
 		_replyHeaderHeight = 0;
 	}
+	const auto privatePill = (_toPeer->isChat() || _toPeer->isMegagroup())
+		&& _show->session().ephemeralMessages().isEphemeralBotReply(
+			_replyTo.messageId);
 	_replyHeader = std::make_unique<SendFiles::ReplyPillHeader>(
 		this,
 		_show,
@@ -790,8 +805,17 @@ void SendFilesBox::setReplyTo(FullReplyTo replyTo) {
 		}
 	}, _replyHeader->lifetime());
 	_replyHeader->closeRequests(
-	) | rpl::on_next([=] {
+	) | rpl::on_next([=](bool dismissed) {
+		if (dismissed) {
+			_dismissedReplyId = _replyTo.messageId;
+		} else if (privatePill) {
+			_closedPrivateReplyId = _replyTo.messageId;
+		}
+		_privateReplyHiding = privatePill && !dismissed;
 		_replyTo = {};
+		if (dismissed || !_privateReplyFromStash) {
+			_privateReplyId = FullMsgId();
+		}
 		if (_replyHeader) {
 			_replyHeader->hideAnimated();
 		}
@@ -801,6 +825,10 @@ void SendFilesBox::setReplyTo(FullReplyTo replyTo) {
 	}, _replyHeader->lifetime());
 	_replyHeader->hideFinished(
 	) | rpl::on_next([=] {
+		if (_privateReplyHiding && _send && _send->isDown()) {
+			_send->clearState();
+		}
+		_privateReplyHiding = false;
 		InvokeQueued(this, [=] {
 			_replyHeader = nullptr;
 			_replyHeaderHeight = 0;
@@ -811,6 +839,25 @@ void SendFilesBox::setReplyTo(FullReplyTo replyTo) {
 	if (_send) {
 		refreshButtons();
 	}
+}
+
+void SendFilesBox::setComposerReplyTo(
+		Fn<SendFilesComposerReply()> replyTo) {
+	_composerReplyTo = std::move(replyTo);
+	if (!_composerReplyTo
+		|| !(_toPeer->isChat() || _toPeer->isMegagroup())) {
+		return;
+	}
+	const auto sendReply = _composerReplyTo().sendReply;
+	if (_show->session().ephemeralMessages().isEphemeralBotReply(
+			sendReply)) {
+		_privateReplyId = sendReply;
+	}
+}
+
+void SendFilesBox::setStashedPrivateReplyId(FullMsgId id) {
+	_privateReplyId = id;
+	_privateReplyFromStash = true;
 }
 
 Fn<SendMenu::Details()> SendFilesBox::prepareSendMenuDetails(
@@ -844,7 +891,7 @@ Fn<SendMenu::Details()> SendFilesBox::prepareSendMenuDetails(
 			? SendMenu::PhotoQualityState::High
 			: SendMenu::PhotoQualityState::Standard;
 		result.price = canChangePrice()
-			? _price.current()
+			? tagPrice()
 			: std::optional<uint64>();
 		return result;
 	});
@@ -874,15 +921,65 @@ auto SendFilesBox::prepareSendMenuCallback()
 }
 
 int SendFilesBox::boxWidth() const {
-	return MakuGram::Settings::instance().expandMediaSendDialog()
+	return _expandedWindow
 		? 728
 		: st::boxWideWidth;
 }
 
 int SendFilesBox::captionWidth() const {
-	return MakuGram::Settings::instance().expandMediaSendDialog()
-		? (width() - st::boxPhotoPadding.left() - st::boxPhotoPadding.right())
+	return _expandedWindow
+		? (boxWidth() - st::boxPhotoPadding.left() - st::boxPhotoPadding.right())
 		: st::sendMediaPreviewSize;
+}
+
+void SendFilesBox::setExpandedWindow(bool expanded) {
+	if (_expandedWindow == expanded) {
+		return;
+	}
+	_expandedWindow = expanded;
+	setProperty("makugram_expanded", _expandedWindow);
+	_inner->setProperty("makugram_expanded", _expandedWindow);
+	if (_expandedWindow) {
+		_caption->setMinHeight(160);
+		_caption->setMaxHeight(640);
+	} else {
+		_caption->setMinHeight(_st.files.caption.heightMin);
+		_caption->setMaxHeight(_st.files.caption.heightMax);
+	}
+	applyBlockChanges();
+	const auto targetWidth = boxWidth();
+	_inner->resizeToWidth(targetWidth);
+	generatePreviewFrom(0);
+	_inner->resizeToWidth(targetWidth);
+	refreshPriceTag();
+	_caption->resizeToWidth(captionWidth());
+	updateBoxSize();
+	_dimensionsLifetime.destroy();
+	using namespace rpl::mappers;
+	rpl::combine(
+		_inner->heightValue(),
+		_footerHeight.value(),
+		_titleHeight.value(),
+		_1 + _2 + _3
+	) | rpl::on_next([=](int height) {
+		setDimensions(
+			targetWidth,
+			std::min(st::sendMediaPreviewHeightMax, height),
+			true);
+	}, _dimensionsLifetime);
+	if (const auto layer = dynamic_cast<Ui::LayerWidget*>(parentWidget())) {
+		const auto outer = layer->parentWidget();
+		const auto oldGeom = layer->geometry();
+		layer->parentResized();
+		if (outer) {
+			outer->update(
+				oldGeom.united(layer->geometry()).marginsAdded(
+					st::boxRoundShadow.extend));
+		}
+	}
+	updateControlsGeometry();
+	updateEmojiPanelGeometry();
+	update();
 }
 
 void SendFilesBox::initPreview() {
@@ -925,7 +1022,8 @@ void SendFilesBox::enqueueNextPrepare() {
 	auto file = std::move(_list.filesToProcess.front());
 	_list.filesToProcess.pop_front();
 	const auto weak = base::make_weak(this);
-	_preparing = true;
+	_preparing.emplace(file.path);
+	_preparing->size = file.size;
 	const auto sideLimit = PhotoSideLimit(_sendWay.current().sendLargePhotos());
 	crl::async([weak, sideLimit, file = std::move(file)]() mutable {
 		Storage::PrepareDetails(file, st::sendMediaPreviewSize, sideLimit);
@@ -1289,7 +1387,16 @@ void SendFilesBox::refreshButtons() {
 		SendMenu::SetupMenuAndShortcuts(
 			_send,
 			_show,
-			_sendMenuDetails,
+			crl::guard(this, [=] {
+				if (!isVisible()) {
+					return MenuDetails();
+				}
+				auto result = _sendMenuDetails();
+				if (_privateReplyHiding) {
+					result.type = SendMenu::Type::Disabled;
+				}
+				return result;
+			}),
 			_sendMenuCallback,
 			&_st.tabbed.menu,
 			&_st.tabbed.icons);
@@ -1384,30 +1491,41 @@ void SendFilesBox::setSendLargePhotos(bool enabled) {
 void SendFilesBox::changePrice() {
 	const auto weak = base::make_weak(this);
 	const auto session = &_show->session();
-	const auto now = _price.current();
+	const auto now = tagPrice();
 	_show->show(Box(EditPriceBox, session, now, [=](uint64 price) {
-		if (weak && price != now) {
-			_price = price;
-			refreshPriceTag();
+		if (!weak) {
+			return;
+		} else if (price != _price.current()) {
+			_whenReadySend = nullptr;
 		}
+		_price = price;
+		refreshPriceTag();
 	}));
 }
 
 bool SendFilesBox::hasPrice() const {
-	return canChangePrice() && _price.current() > 0;
+	return (_price.current() > 0) && canChangePrice();
+}
+
+uint64 SendFilesBox::tagPrice() const {
+	return _priceTag ? _price.current() : 0;
 }
 
 void SendFilesBox::refreshPriceTag() {
-	const auto resetSpoilers = hasPrice() || _priceTag;
+	const auto priced = hasPrice();
+	if ((_priceTag != nullptr) != priced) {
+		_whenReadySend = nullptr;
+	}
+	const auto resetSpoilers = priced || _priceTag;
 	if (resetSpoilers) {
 		for (auto &file : _list.files) {
 			file.spoiler = false;
 		}
 		for (auto &block : _blocks) {
-			block.toggleSpoilers(hasPrice());
+			block.toggleSpoilers(priced);
 		}
 	}
-	if (!hasPrice()) {
+	if (!priced) {
 		_priceTag = nullptr;
 		_priceTagBg = QImage();
 	} else if (!_priceTag) {
@@ -1493,7 +1611,8 @@ QImage SendFilesBox::preparePriceTagBg(QSize size) const {
 
 void SendFilesBox::addMenuButton() {
 	const auto details = _sendMenuDetails();
-	if (!hasSendMenu(details) && !canArchiveAll() && !hasArchives()) {
+	const auto hasLargeWindow = MakuGram::Settings::instance().expandMediaSendDialog();
+	if (!hasSendMenu(details) && !canArchiveAll() && !hasArchives() && !hasLargeWindow) {
 		return;
 	}
 
@@ -1522,7 +1641,27 @@ void SendFilesBox::addMenuButton() {
 			_sendMenuCallback,
 			&_st.tabbed.icons,
 			position);
-		if (result == SendMenu::FillMenuResult::Failed || _menu->empty()) {
+		if (result == SendMenu::FillMenuResult::Failed) {
+			_menu = nullptr;
+			return true;
+		}
+		if (MakuGram::Settings::instance().expandMediaSendDialog()) {
+			if (!_menu->empty()) {
+				_menu->addSeparator(&st::expandedMenuSeparator);
+			}
+			const auto expanded = _expandedWindow;
+			Menu::AddCheckedAction(
+				_menu.get(),
+				MakuGram::Tr::Get(
+					QString::fromUtf8("Большое окно"),
+					u"Large window"_q),
+				crl::guard(this, [=] {
+					setExpandedWindow(!expanded);
+				}),
+				&st::menuIconNewWindow,
+				expanded);
+		}
+		if (_menu->empty()) {
 			_menu = nullptr;
 			return true;
 		}
@@ -1538,6 +1677,9 @@ void SendFilesBox::initSendWay() {
 			result.setSendLargePhotos(true);
 		}
 		result.setHasCompressedStickers(_list.hasSticker());
+		if (_list.overrideGroupFiles) {
+			result.setGroupFiles(*_list.overrideGroupFiles);
+		}
 		if ((_limits & SendFilesAllow::OnlyOne)
 			&& (_list.files.size() > 1)) {
 			result.setGroupFiles(true);
@@ -1711,7 +1853,8 @@ void SendFilesBox::pushBlock(int from, int till) {
 			PhotoSideLimit(true),
 			QSize(),
 			animated,
-			videos);
+			videos,
+			[=] { return &_list.files[index]; });
 	};
 	const auto replaceAttachment = [=, show = _show](int index) {
 		applyBlockChanges();
@@ -1872,7 +2015,7 @@ void SendFilesBox::pushBlock(int from, int till) {
 			RenameFileBox,
 			file.displayName,
 			allowExtensionEdit,
-			[=](QString newName) {
+			crl::guard(this, [=](QString newName) {
 				const auto displayName = std::move(newName);
 				_list.files[fileIndex].displayName = displayName;
 				if (!setDisplayNameInSingleFilePreview(
@@ -1880,7 +2023,7 @@ void SendFilesBox::pushBlock(int from, int till) {
 						displayName)) {
 					refreshAllAfterChanges(from);
 				}
-			}));
+			})));
 	};
 	const auto showContextMenu = [=](
 			int fileIndex,
@@ -1955,16 +2098,19 @@ void SendFilesBox::pushBlock(int from, int till) {
 					const auto &file = _list.files[fileIndex];
 					const auto count = int(_list.files.size());
 					const auto sync = (fileIndex + 1 == count);
+					const auto weak = base::make_weak(this);
 					_show->show(Box(
 						EditFileCaptionBox,
 						_st,
 						_toPeer,
 						sync ? fieldText() : file.caption,
 						[=](TextWithTags text) {
-							if (!validateLength(text.text)) {
+							if (!weak) {
+								return true;
+							} else if (!validateLength(text.text)) {
 								return false;
 							}
-							if (sync) {
+							if (fileIndex + 1 == int(_list.files.size())) {
 								_caption->setTextWithTags(
 									base::take(text));
 							}
@@ -2224,7 +2370,11 @@ void SendFilesBox::refreshControls(bool initial) {
 
 void SendFilesBox::setupSendWayControls() {
 	const auto onlyOne = (_limits & SendFilesAllow::OnlyOne);
-	const auto groupFilesFirst = _sendWay.current().groupFiles();
+	const auto groupFilesFirst = (_list.hasGroupOption(onlyOne)
+			&& (_list.overrideGroupFiles
+				== _sendWay.current().groupFiles()))
+		? Core::App().settings().sendFilesWay().groupFiles()
+		: _sendWay.current().groupFiles();
 	const auto asPhotosFirst = (_list.hasSendImagesAsPhotosOption(onlyOne)
 			&& (_list.overrideSendImagesAsPhotos
 				== _sendWay.current().sendImagesAsPhotos()))
@@ -2233,7 +2383,7 @@ void SendFilesBox::setupSendWayControls() {
 	_groupFiles.create(
 		this,
 		tr::lng_send_grouped(tr::now),
-		groupFilesFirst,
+		_sendWay.current().groupFiles(),
 		_st.files.checkbox,
 		_st.files.check);
 	_sendImagesAsPhotos.create(
@@ -2384,13 +2534,23 @@ void SendFilesBox::setupCaption() {
 	) | rpl::on_next([=] {
 		captionResized();
 	}, _caption->lifetime());
-
-	if (MakuGram::Settings::instance().expandMediaSendDialog()) {
+	if (_expandedWindow) {
 		_caption->setMinHeight(160);
 		_caption->setMaxHeight(640);
 	}
+	const auto submitRepeat = std::make_shared<bool>();
+	base::install_event_filter(_caption->rawTextEdit(), [=](
+			not_null<QEvent*> e) {
+		if (e->type() == QEvent::KeyPress) {
+			*submitRepeat = static_cast<QKeyEvent*>(e.get())->isAutoRepeat();
+		}
+		return base::EventFilterResult::Continue;
+	});
 	_caption->submits(
 	) | rpl::on_next([=](Qt::KeyboardModifiers modifiers) {
+		if (*submitRepeat) {
+			return;
+		}
 		const auto ctrlShiftEnter = modifiers.testFlag(Qt::ShiftModifier)
 			&& (modifiers.testFlag(Qt::ControlModifier)
 				|| modifiers.testFlag(Qt::MetaModifier));
@@ -2679,15 +2839,17 @@ bool SendFilesBox::addFiles(Ui::PreparedList list) {
 void SendFilesBox::addPreparedAsyncFile(Ui::PreparedFile &&file) {
 	Expects(file.information != nullptr);
 
-	_preparing = false;
+	_preparing = std::nullopt;
 	const auto count = int(_list.files.size());
 	addFile(std::move(file));
 	enqueueNextPrepare();
 	if (_list.files.size() > count) {
 		refreshAllAfterChanges(count);
 	}
-	if (!_preparing && _whenReadySend) {
-		_whenReadySend();
+	if (_preparing) {
+		return;
+	} else if (const auto onstack = base::take(_whenReadySend)) {
+		onstack();
 	}
 }
 
@@ -2763,6 +2925,9 @@ void SendFilesBox::keyPressEvent(QKeyEvent *e) {
 	if (e->matches(QKeySequence::Open)) {
 		openDialogToAddFileToAlbum();
 	} else if (e->key() == Qt::Key_Enter || e->key() == Qt::Key_Return) {
+		if (e->isAutoRepeat()) {
+			return;
+		}
 		const auto modifiers = e->modifiers();
 		const auto ctrl = modifiers.testFlag(Qt::ControlModifier)
 			|| modifiers.testFlag(Qt::MetaModifier);
@@ -2795,6 +2960,11 @@ void SendFilesBox::paintEvent(QPaintEvent *e) {
 void SendFilesBox::resizeEvent(QResizeEvent *e) {
 	BoxContent::resizeEvent(e);
 	updateControlsGeometry();
+}
+
+void SendFilesBox::hideEvent(QHideEvent *e) {
+	_priceOnHide = tagPrice();
+	BoxContent::hideEvent(e);
 }
 
 void SendFilesBox::updateControlsGeometry() {
@@ -2927,10 +3097,55 @@ void SendFilesBox::send(
 			{ .type = SendMenu::ActionType::Schedule },
 			child);
 	}
-	if (_preparing) {
+	if (!options.price) {
+		options.price = tagPrice();
+	}
+	const auto group = _toPeer->isChat() || _toPeer->isMegagroup();
+	const auto queryComposer = _privateReplyId || (_preparing && group);
+	const auto composer = (queryComposer && _composerReplyTo)
+		? _composerReplyTo()
+		: SendFilesComposerReply();
+	if (_preparing && group) {
+		const auto &ephemeral = _show->session().ephemeralMessages();
+		if (ephemeral.isEphemeralBotReply(_replyTo.messageId)
+			|| (composer.sendReply != _dismissedReplyId
+				&& ephemeral.isEphemeralBotReply(composer.sendReply))) {
+			_whenReadySend = nullptr;
+			showToast(tr::lng_ephemeral_reply_single_message(tr::now));
+			return;
+		}
+	}
+	const auto explicitInComposer = !_replyTo.messageId
+		&& composer.explicitReply;
+	if (_privateReplyHiding
+		|| (_privateReplyId
+			&& (composer.sendReply != _privateReplyId
+				|| explicitInComposer
+				|| (_replyTo.messageId
+					&& _replyTo.messageId != _privateReplyId)))
+		|| (_preparing
+			&& explicitInComposer
+			&& composer.explicitReply != _dismissedReplyId)) {
+		if (_preparing) {
+			_whenReadySend = nullptr;
+		}
+		return;
+	} else if (_preparing) {
+		const auto privateReply = _cancelQueuedIfPrivateReplyGone
+			&& _show->session().ephemeralMessages().isEphemeralBotReply(
+				_replyTo.messageId);
+		const auto privateReplyId = privateReply
+			? _replyTo.messageId
+			: FullMsgId();
 		_whenReadySend = [=] {
-			send(options, ctrlShiftEnter);
+			if (!privateReplyId || privateReplyId == _replyTo.messageId) {
+				send(options, ctrlShiftEnter);
+			}
 		};
+		return;
+	}
+	if (options.price && !hasPrice()) {
+		refreshPriceTag();
 		return;
 	}
 
@@ -2966,7 +3181,6 @@ void SendFilesBox::send(
 		return;
 	}
 
-	_confirmed = true;
 	if (_confirmedCallback) {
 		auto caption = fieldText();
 		if (!validateLength(caption.text)) {
@@ -2978,6 +3192,7 @@ void SendFilesBox::send(
 				return;
 			}
 		}
+		_confirmed = true;
 		const auto animated = (_limits & SendFilesAllow::Gifs)
 			|| (_limits & SendFilesAllow::Videos);
 		Storage::ApplyModifications(_list, animated);
@@ -2985,7 +3200,6 @@ void SendFilesBox::send(
 		options.fromStickerSet = !_caption->isHidden()
 			&& ChatHelpers::HasEmojiFromPack(_caption.data());
 		options.invertCaption = _invertCaption;
-		options.price = hasPrice() ? _price.current() : 0;
 		if (options.price > 0) {
 			for (auto &file : _list.files) {
 				file.spoiler = false;
@@ -3030,6 +3244,11 @@ void SendFilesBox::send(
 			}
 		}
 
+		if (group && (bundle->totalCount == 1)) {
+			options.groupEphemeralFileCommand = IsEphemeralCommandFileCaption(
+				_toPeer->owner().history(_toPeer),
+				bundle->groups.front().list.files.front().caption);
+		}
 		_confirmedCallback(std::move(bundle), options, _replyTo);
 	}
 	closeBox();
@@ -3038,7 +3257,7 @@ void SendFilesBox::send(
 void SendFilesBox::stash() {
 	if (!_stashCallback || (_stashCheck && !_stashCheck())) {
 		return;
-	} else if (_preparing) {
+	} else if (_preparing && !Core::App().passcodeLocked()) {
 		_whenReadySend = [=] { stash(); };
 		return;
 	}
@@ -3047,31 +3266,47 @@ void SendFilesBox::stash() {
 	}
 	applyBlockChanges();
 
-	Assert(_list.filesToProcess.empty());
-
-	if ((int(_list.files.size()) > kStashFilesLimit)
+	const auto count = int(_list.files.size())
+		+ int(_list.filesToProcess.size())
+		+ (_preparing ? 1 : 0);
+	if ((count > kStashFilesLimit)
 		|| (_list.memoryUsage() > kStashFilesMemoryLimit)) {
 		showToast(tr::lng_stash_files_limit(tr::now));
 		return;
 	}
+	if (_preparing) {
+		_list.filesToProcess.push_front(*base::take(_preparing));
+	}
 	const auto way = _sendWay.current();
 	_list.overrideSendImagesAsPhotos = way.sendImagesAsPhotos();
+	_list.overrideGroupFiles = way.groupFiles();
+	_list.price = isVisible() ? tagPrice() : _priceOnHide;
+	_list.invertCaption = _invertCaption;
 	_stashed = true;
-	_stashCallback(SendFilesStashed{
+	const auto onstack = base::take(_stashCallback);
+	auto stashed = SendFilesStashed{
 		.list = std::move(_list),
 		.caption = _caption->getTextWithTags(),
 		.replyTo = _replyTo,
-	});
+		.privateReplyId = (_privateReplyId
+			? _privateReplyId
+			: _closedPrivateReplyId),
+	};
 	closeBox();
+	onstack(std::move(stashed));
 }
 
 void SendFilesBox::sendWithOptions(Api::SendOptions options) {
+	options.price = _list.price;
 	send(options, false);
 }
 
 Fn<void(Api::SendOptions)> SendFilesBox::sendCallback() {
+	const auto shown = tagPrice();
 	return crl::guard(this, [=](Api::SendOptions options) {
-		send(options, false);
+		if (tagPrice() == shown) {
+			send(options, false);
+		}
 	});
 }
 

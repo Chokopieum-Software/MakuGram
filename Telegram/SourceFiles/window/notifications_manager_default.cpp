@@ -24,6 +24,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history.h"
 #include "history/history_item.h"
 #include "lang/lang_keys.h"
+#include "makugram/makugram_lang.h"
+#include "makugram/makugram_notifications.h"
 #include "main/main_account.h"
 #include "main/main_session.h"
 #include "platform/platform_notifications_manager.h"
@@ -42,8 +44,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_dialogs.h"
 #include "styles/style_layers.h"
+#include "styles/style_menu_icons.h"
 #include "styles/style_window.h"
 
+#include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QScreen>
 
@@ -727,8 +731,15 @@ Notification::Notification(
 		showReplyField();
 	});
 	_replyPadding = st::notifyMinHeight - st::notifyPhotoPos.y() - st::notifyPhotoSize;
+	setupExtraActionButtons();
 	updateReplyGeometry();
 	_reply->hide();
+	if (_mute30mBtn) {
+		_mute30mBtn->hide();
+	}
+	if (_copyBtn) {
+		_copyBtn->hide();
+	}
 
 	prepareActionsCache();
 
@@ -747,21 +758,128 @@ Notification::Notification(
 	show();
 }
 
+void Notification::setupExtraActionButtons() {
+	class NotifyActionButton final : public Ui::AbstractButton {
+	public:
+		NotifyActionButton(
+			QWidget *parent,
+			const style::icon &icon,
+			int size)
+		: Ui::AbstractButton(parent)
+		, _icon(icon) {
+			resize(size, size);
+			setCursor(style::cur_pointer);
+		}
+
+	protected:
+		void paintEvent(QPaintEvent *e) override {
+			auto p = QPainter(this);
+			auto hq = PainterHighQualityEnabler(p);
+			const auto over = isOver() || isDown();
+			p.setPen(Qt::NoPen);
+			p.setBrush(over ? st::lightButtonBgOver : st::lightButtonBg);
+			p.drawRoundedRect(rect(), st::buttonRadius, st::buttonRadius);
+			_icon.paint(
+				p,
+				(width() - _icon.width()) / 2,
+				(height() - _icon.height()) / 2,
+				width(),
+				over ? st::lightButtonFgOver->c : st::lightButtonFg->c);
+		}
+
+	private:
+		const style::icon &_icon;
+	};
+
+	const auto btnSize = _reply->height();
+
+	_mute30mBtn = Ui::CreateChild<NotifyActionButton>(
+		this,
+		st::menuIconMute,
+		btnSize);
+	_mute30mBtn->setToolTip(MakuGram::Tr::Get(
+		QString::fromUtf8("Заглушить все уведомления на 30 минут"),
+		u"Mute all notifications for 30 minutes"_q));
+	_mute30mBtn->setClickedCallback([=] {
+		crl::on_main([] {
+			MakuGram::Notifications::MuteAllFor30Minutes();
+		});
+	});
+
+	_copyBtn = Ui::CreateChild<NotifyActionButton>(
+		this,
+		st::menuIconCopy,
+		btnSize);
+	_copyBtn->setToolTip(MakuGram::Tr::Get(
+		QString::fromUtf8("Копировать текст в буфер обмена"),
+		u"Copy text to clipboard"_q));
+	_copyBtn->setClickedCallback([this] {
+		const auto text = copyableText();
+		if (!text.isEmpty()) {
+			if (const auto cb = QGuiApplication::clipboard()) {
+				cb->setText(text);
+			}
+		}
+		unlinkHistoryInManager();
+	});
+}
+
 void Notification::updateReplyGeometry() {
-	_reply->moveToRight(_replyPadding, height() - _reply->height() - _replyPadding);
+	const auto btnY = height() - _reply->height() - _replyPadding;
+	const auto gap = style::ConvertScale(4);
+	auto right = _replyPadding;
+	if (_copyBtn && canShowCopy()) {
+		_copyBtn->moveToRight(right, btnY);
+		right += _copyBtn->width() + gap;
+	}
+	if (canReply()) {
+		_reply->moveToRight(right, btnY);
+		right += _reply->width() + gap;
+	} else {
+		_reply->moveToRight(right, btnY);
+	}
+	if (_mute30mBtn && canShowMute30m()) {
+		_mute30mBtn->moveToRight(right, btnY);
+	}
 }
 
 void Notification::refreshLang() {
-	InvokeQueued(this, [this] { updateReplyGeometry(); });
+	InvokeQueued(this, [this] {
+		updateReplyGeometry();
+		prepareActionsCache();
+	});
 }
 
 void Notification::prepareActionsCache() {
-	auto replyCache = Ui::GrabWidget(_reply);
-	auto fadeWidth = st::notifyFadeRight.width();
-	auto actionsTop = st::notifyTextTop + st::semiboldFont->height;
-	auto replyRight = _replyPadding - st::notifyBorderWidth;
-	auto actionsCacheWidth = _reply->width() + replyRight + fadeWidth;
-	auto actionsCacheHeight = height() - actionsTop - st::notifyBorderWidth;
+	const auto showReply = canReply();
+	const auto showMute = (_mute30mBtn != nullptr) && canShowMute30m();
+	const auto showCopy = (_copyBtn != nullptr) && canShowCopy();
+	if (!showReply && !showMute && !showCopy) {
+		_buttonsCache = QPixmap();
+		return;
+	}
+	const auto fadeWidth = st::notifyFadeRight.width();
+	const auto actionsTop = st::notifyTextTop + st::semiboldFont->height;
+	const auto replyRight = _replyPadding - st::notifyBorderWidth;
+	const auto gap = style::ConvertScale(4);
+	auto buttonsW = 0;
+	if (showCopy) {
+		buttonsW += _copyBtn->width();
+	}
+	if (showReply) {
+		if (buttonsW > 0) {
+			buttonsW += gap;
+		}
+		buttonsW += _reply->width();
+	}
+	if (showMute) {
+		if (buttonsW > 0) {
+			buttonsW += gap;
+		}
+		buttonsW += _mute30mBtn->width();
+	}
+	const auto actionsCacheWidth = buttonsW + replyRight + fadeWidth;
+	const auto actionsCacheHeight = height() - actionsTop - st::notifyBorderWidth;
 	auto actionsCacheImg = QImage(
 		QSize(actionsCacheWidth, actionsCacheHeight)
 			* style::DevicePixelRatio(),
@@ -772,12 +890,36 @@ void Notification::prepareActionsCache() {
 		auto p = QPainter(&actionsCacheImg);
 		st::notifyFadeRight.fill(p, style::rtlrect(0, 0, fadeWidth, actionsCacheHeight, actionsCacheWidth));
 		p.fillRect(style::rtlrect(fadeWidth, 0, actionsCacheWidth - fadeWidth, actionsCacheHeight, actionsCacheWidth), st::notificationBg);
-		Ui::DrawPixmapRight(
-			p,
-			replyRight,
-			_reply->y() - actionsTop,
-			actionsCacheWidth,
-			replyCache);
+		auto r = replyRight;
+		if (showCopy) {
+			auto copyCache = Ui::GrabWidget(_copyBtn);
+			Ui::DrawPixmapRight(
+				p,
+				r,
+				_copyBtn->y() - actionsTop,
+				actionsCacheWidth,
+				copyCache);
+			r += _copyBtn->width() + gap;
+		}
+		if (showReply) {
+			auto replyCache = Ui::GrabWidget(_reply);
+			Ui::DrawPixmapRight(
+				p,
+				r,
+				_reply->y() - actionsTop,
+				actionsCacheWidth,
+				replyCache);
+			r += _reply->width() + gap;
+		}
+		if (showMute) {
+			auto muteCache = Ui::GrabWidget(_mute30mBtn);
+			Ui::DrawPixmapRight(
+				p,
+				r,
+				_mute30mBtn->y() - actionsTop,
+				actionsCacheWidth,
+				muteCache);
+		}
 	}
 	_buttonsCache = Ui::PixmapFromImage(std::move(actionsCacheImg));
 }
@@ -830,28 +972,38 @@ void Notification::paintEvent(QPaintEvent *e) {
 	p.drawImage(0, 0, _cache);
 
 	auto buttonsTop = st::notifyTextTop + st::semiboldFont->height;
-	if (a_actionsOpacity.animating()) {
-		p.setOpacity(a_actionsOpacity.value(1.));
-		Ui::DrawPixmapRight(
-			p,
-			st::notifyBorderWidth,
-			buttonsTop,
-			width(),
-			_buttonsCache);
-	} else if (_actionsVisible) {
-		Ui::DrawPixmapRight(
-			p,
-			st::notifyBorderWidth,
-			buttonsTop,
-			width(),
-			_buttonsCache);
+	if (!_buttonsCache.isNull()) {
+		if (a_actionsOpacity.animating()) {
+			p.setOpacity(a_actionsOpacity.value(1.));
+			Ui::DrawPixmapRight(
+				p,
+				st::notifyBorderWidth,
+				buttonsTop,
+				width(),
+				_buttonsCache);
+		} else if (_actionsVisible) {
+			Ui::DrawPixmapRight(
+				p,
+				st::notifyBorderWidth,
+				buttonsTop,
+				width(),
+				_buttonsCache);
+		}
 	}
 }
 
 void Notification::actionsOpacityCallback() {
 	update();
 	if (!a_actionsOpacity.animating() && _actionsVisible) {
-		_reply->show();
+		if (canReply()) {
+			_reply->show();
+		}
+		if (_mute30mBtn && canShowMute30m()) {
+			_mute30mBtn->show();
+		}
+		if (_copyBtn && canShowCopy()) {
+			_copyBtn->show();
+		}
 	}
 }
 
@@ -921,6 +1073,7 @@ void Notification::updateNotifyDisplay() {
 			? Data::ItemNotificationType::Message
 			: Data::ItemNotificationType::Reaction));
 	_hideReplyButton = options.hideReplyButton;
+	_hideMessageText = options.hideMessageText;
 
 	int32 w = width(), h = height();
 	auto img = QImage(
@@ -1071,7 +1224,11 @@ void Notification::updateNotifyDisplay() {
 	}
 
 	_cache = std::move(img);
-	if (!canReply()) {
+	if (_mute30mBtn && _copyBtn && _replyPadding > 0) {
+		updateReplyGeometry();
+		prepareActionsCache();
+	}
+	if (!hasAnyActionButton()) {
 		toggleActionButtons(false);
 	}
 	update();
@@ -1117,10 +1274,36 @@ bool Notification::unlinkItem(HistoryItem *deleted) {
 
 bool Notification::canReply() const {
 	return !_hideReplyButton
+		&& !MakuGram::Notifications::HideReplyButtonEnabled()
 		&& (_item != nullptr)
 		&& !Core::App().passcodeLocked()
 		&& (Core::App().settings().notifyView()
 			<= Core::Settings::NotifyView::ShowPreview);
+}
+
+QString Notification::copyableText() const {
+	if (!_item || _hideMessageText || Core::App().passcodeLocked()) {
+		return QString();
+	}
+	if (Core::App().settings().notifyView()
+		> Core::Settings::NotifyView::ShowPreview) {
+		return QString();
+	}
+	return _item->originalText().text.trimmed();
+}
+
+bool Notification::canShowMute30m() const {
+	return MakuGram::Notifications::Mute30mButtonEnabled()
+		&& !Core::App().passcodeLocked();
+}
+
+bool Notification::canShowCopy() const {
+	return MakuGram::Notifications::CopyButtonEnabled()
+		&& !copyableText().isEmpty();
+}
+
+bool Notification::hasAnyActionButton() const {
+	return canReply() || canShowMute30m() || canShowCopy();
 }
 
 void Notification::unlinkHistoryInManager() {
@@ -1133,6 +1316,14 @@ void Notification::toggleActionButtons(bool visible) {
 		a_actionsOpacity.start([this] { actionsOpacityCallback(); }, _actionsVisible ? 0. : 1., _actionsVisible ? 1. : 0., st::notifyActionsDuration);
 		_reply->clearState();
 		_reply->hide();
+		if (_mute30mBtn) {
+			_mute30mBtn->clearState();
+			_mute30mBtn->hide();
+		}
+		if (_copyBtn) {
+			_copyBtn->clearState();
+			_copyBtn->hide();
+		}
 	}
 }
 
@@ -1273,7 +1464,7 @@ void Notification::enterEventHook(QEnterEvent *e) {
 		return;
 	}
 	manager()->stopAllHiding();
-	if (!_replyArea && canReply()) {
+	if (!_replyArea && hasAnyActionButton()) {
 		toggleActionButtons(true);
 	}
 }
@@ -1293,6 +1484,27 @@ void Notification::startHiding() {
 
 void Notification::mousePressEvent(QMouseEvent *e) {
 	if (!_history) return;
+
+	if (e->button() == Qt::LeftButton && _actionsVisible) {
+		if (_mute30mBtn && canShowMute30m() && _mute30mBtn->geometry().contains(e->pos())) {
+			e->accept();
+			crl::on_main([] {
+				MakuGram::Notifications::MuteAllFor30Minutes();
+			});
+			return;
+		}
+		if (_copyBtn && canShowCopy() && _copyBtn->geometry().contains(e->pos())) {
+			e->accept();
+			const auto text = copyableText();
+			if (!text.isEmpty()) {
+				if (const auto cb = QGuiApplication::clipboard()) {
+					cb->setText(text);
+				}
+			}
+			unlinkHistoryInManager();
+			return;
+		}
+	}
 
 	if (e->button() == Qt::RightButton) {
 		unlinkHistoryInManager();

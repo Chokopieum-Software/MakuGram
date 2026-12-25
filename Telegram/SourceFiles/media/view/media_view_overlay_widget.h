@@ -389,6 +389,7 @@ private:
 	[[nodiscard]] Entity entityByIndex(int index) const;
 	[[nodiscard]] Entity entityForItemId(const FullMsgId &itemId) const;
 	[[nodiscard]] std::optional<Entity> nextSharedMediaEntity(int delta) const;
+	[[nodiscard]] std::optional<Entity> nextCustomMediaEntity(int delta) const;
 	bool moveToEntity(const Entity &entity, int preloadDelta = 0);
 
 	void setContext(std::variant<
@@ -719,6 +720,7 @@ private:
 	std::optional<UserPhotosSlice> _userPhotosData;
 	std::unique_ptr<InstantViewMedia> _instantViewMedia;
 	std::optional<InstantViewItems> _instantViewMediaData;
+	std::optional<std::vector<FullMsgId>> _customMediaData;
 	std::unique_ptr<Collage> _collage;
 	std::optional<WebPageCollage> _collageData;
 

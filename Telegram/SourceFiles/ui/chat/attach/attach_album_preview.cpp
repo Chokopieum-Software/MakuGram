@@ -254,9 +254,17 @@ void AlbumPreview::prepareThumbs(gsl::span<Ui::PreparedFile> items) {
 }
 
 int AlbumPreview::contentWidth() const {
+	auto expanded = MakuGram::Settings::instance().expandMediaSendDialog();
+	for (auto p = static_cast<const QWidget*>(this); p; p = p->parentWidget()) {
+		const auto v = p->property("makugram_expanded");
+		if (v.isValid()) {
+			expanded = v.toBool();
+			break;
+		}
+	}
 	const auto w = (width() > 0)
 		? width()
-		: (MakuGram::Settings::instance().expandMediaSendDialog()
+		: (expanded
 			? 728
 			: st::boxWideWidth);
 	return w - st::boxPhotoPadding.left() - st::boxPhotoPadding.right();

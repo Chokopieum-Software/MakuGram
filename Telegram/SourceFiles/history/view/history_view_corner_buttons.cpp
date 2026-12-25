@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_corner_buttons.h"
+#include "makugram/makugram_settings.h"
 
 #include "api/api_unread_things.h"
 #include "apiwrap.h"
@@ -31,6 +32,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_chat_helpers.h"
 #include "styles/style_widgets.h"
+
+#include <QtCore/QCoreApplication>
 
 namespace HistoryView {
 namespace {
@@ -183,7 +186,11 @@ CornerButtons::CornerButtons(
 	not_null<CornerButtonsDelegate*> delegate)
 : CornerButtons(
 	parent,
-	[=](QEvent *e) { return parent->viewportEvent(e); },
+	[=](QEvent *e) {
+		// The swipe back of an Info page is handled by its content.
+		QCoreApplication::sendEvent(parent->widget(), e);
+		return parent->viewportEvent(e);
+	},
 	st,
 	delegate) {
 }
@@ -276,6 +283,11 @@ CornerButtons::CornerButtons(
 	SendMenu::SetupUnreadPollVotesMenu(_pollVotes.widget.data(), [=] {
 		return _delegate->cornerButtonsThread();
 	});
+
+	MakuGram::Settings::instance().disableReactionNotificationsChanges(
+	) | rpl::on_next([=] {
+		updateUnreadThingsVisibility();
+	}, _column.lifetime());
 }
 
 void CornerButtons::updateAccessibleDescription(CornerButton &button) {
@@ -490,7 +502,8 @@ void CornerButtons::updateUnreadThingsVisibility() {
 	}
 
 	if (_delegate->cornerButtonsHas(Type::Reactions)
-		&& unreadThings.trackReactions(thread)) {
+		&& unreadThings.trackReactions(thread)
+		&& !MakuGram::Settings::instance().disableReactionNotifications()) {
 		if (const auto count = thread->unreadReactions().count(0)) {
 			_reactions.widget->setUnreadCount(count);
 			updateAccessibleDescription(_reactions);

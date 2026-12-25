@@ -10,6 +10,7 @@ a custom Telegram Desktop client fork.
 #include <QtCore/QStringList>
 #include <QtCore/QMap>
 #include <QtCore/QRegularExpression>
+#include <optional>
 #include <vector>
 
 class QImage;
@@ -44,6 +45,18 @@ struct HiddenUserEntry {
 struct FavoriteChannelEntry {
 	QString identifier;
 	qint64 addedAt = 0;
+};
+
+struct LiveWallpaperEntry {
+	QString filePath;
+	double cropX = 0.0;
+	double cropY = 0.0;
+	double cropW = 1.0;
+	double cropH = 1.0;
+	int dimPercent = 20;
+	bool stretch = false;
+
+	bool operator==(const LiveWallpaperEntry &other) const = default;
 };
 
 inline constexpr auto kMaxFavoriteChannels = 10;
@@ -142,6 +155,10 @@ public:
 	void setUnreadOnlyActive(bool active);
 	[[nodiscard]] rpl::producer<bool> unreadOnlyActiveChanges() const;
 
+	[[nodiscard]] bool showArchiveButtonInTopBar() const;
+	void setShowArchiveButtonInTopBar(bool enabled);
+	[[nodiscard]] rpl::producer<bool> showArchiveButtonInTopBarChanges() const;
+
 	[[nodiscard]] bool quickMassDeleteMyMessages() const;
 	void setQuickMassDeleteMyMessages(bool enabled);
 	[[nodiscard]] rpl::producer<bool> quickMassDeleteMyMessagesChanges() const;
@@ -154,9 +171,32 @@ public:
 	void setCompactChatList(bool enabled);
 	[[nodiscard]] rpl::producer<bool> compactChatListChanges() const;
 
-	[[nodiscard]] bool disableReactionAnimations() const;
-	void setDisableReactionAnimations(bool enabled);
-	[[nodiscard]] rpl::producer<bool> disableReactionAnimationsChanges() const;
+	[[nodiscard]] bool disableReactionNotifications() const;
+	void setDisableReactionNotifications(bool enabled);
+	[[nodiscard]] rpl::producer<bool> disableReactionNotificationsChanges() const;
+
+	[[nodiscard]] bool liveWallpapersEnabled() const;
+	void setLiveWallpapersEnabled(bool enabled);
+	[[nodiscard]] rpl::producer<bool> liveWallpapersEnabledChanges() const;
+
+	[[nodiscard]] bool liveWallpapersKeepPlayingMinimized() const;
+	void setLiveWallpapersKeepPlayingMinimized(bool enabled);
+	[[nodiscard]] rpl::producer<bool> liveWallpapersKeepPlayingMinimizedChanges() const;
+
+	[[nodiscard]] QString liveWallpapersDir() const;
+	[[nodiscard]] qint64 liveWallpapersCacheSizeBytes() const;
+	[[nodiscard]] qint64 liveWallpapersUnusedCacheSizeBytes() const;
+	qint64 clearUnusedLiveWallpapers();
+	void clearAllLiveWallpapers();
+	bool removeLiveWallpaperFileFromCache(const QString &filePath);
+	[[nodiscard]] std::optional<LiveWallpaperEntry> liveWallpaperForChat(uint64 accountUserId, uint64 peerId) const;
+	[[nodiscard]] std::optional<LiveWallpaperEntry> ownLiveWallpaperForChat(uint64 accountUserId, uint64 peerId) const;
+	[[nodiscard]] std::optional<LiveWallpaperEntry> globalLiveWallpaper() const;
+	void setLiveWallpaperForChat(uint64 accountUserId, uint64 peerId, const LiveWallpaperEntry &entry);
+	void removeLiveWallpaperForChat(uint64 accountUserId, uint64 peerId);
+	void setGlobalLiveWallpaper(const LiveWallpaperEntry &entry);
+	void removeGlobalLiveWallpaper();
+	[[nodiscard]] rpl::producer<bool> liveWallpapersChanges() const;
 
 	[[nodiscard]] bool disableStories() const;
 	void setDisableStories(bool enabled);
@@ -169,6 +209,16 @@ public:
 	[[nodiscard]] bool showProxyInMenu() const;
 	void setShowProxyInMenu(bool enabled);
 	[[nodiscard]] rpl::producer<bool> showProxyInMenuChanges() const;
+
+	[[nodiscard]] bool quickAccountSwitch() const;
+	void setQuickAccountSwitch(bool enabled);
+	[[nodiscard]] rpl::producer<bool> quickAccountSwitchChanges() const;
+	void recordActiveAccount(uint64 userId);
+	bool switchToPreviousAccount();
+
+	[[nodiscard]] bool showAdminLogButtonInTopBar() const;
+	void setShowAdminLogButtonInTopBar(bool enabled);
+	[[nodiscard]] rpl::producer<bool> showAdminLogButtonInTopBarChanges() const;
 
 	[[nodiscard]] bool showMakuGramInMenu() const;
 	void setShowMakuGramInMenu(bool enabled);
@@ -199,6 +249,14 @@ public:
 	[[nodiscard]] bool hideWalletButton() const;
 	void setHideWalletButton(bool enabled);
 	[[nodiscard]] rpl::producer<bool> hideWalletButtonChanges() const;
+
+	[[nodiscard]] bool hideMyProfileButton() const;
+	void setHideMyProfileButton(bool enabled);
+	[[nodiscard]] rpl::producer<bool> hideMyProfileButtonChanges() const;
+
+	[[nodiscard]] bool hideAddAccountButton() const;
+	void setHideAddAccountButton(bool enabled);
+	[[nodiscard]] rpl::producer<bool> hideAddAccountButtonChanges() const;
 
 	[[nodiscard]] bool hideCreateGroupButton() const;
 	void setHideCreateGroupButton(bool enabled);
@@ -295,6 +353,81 @@ public:
 	void toggleUserFullHidden(const PeerData *peer);
 	[[nodiscard]] bool isUserFullHidden(const PeerData *peer) const;
 	[[nodiscard]] rpl::producer<bool> fullHiddenUsersChanges() const;
+	[[nodiscard]] int hiddenUsersVersion() const;
+
+	enum class ContextMenuFlag : uint32 {
+		MsgReply = 0,
+		MsgPin = 1,
+		MsgForward = 2,
+		MsgCopyLink = 3,
+		MsgReport = 4,
+		MsgSelect = 5,
+		TextUndo = 6,
+		TextRedo = 7,
+		TextCut = 8,
+		TextCopy = 9,
+		TextPaste = 10,
+		TextDelete = 11,
+		TextSelectAll = 12,
+		LeftNewWindow = 13,
+		LeftMarkRead = 14,
+		LeftBlock = 15,
+		LeftClearHistory = 16,
+		TopStoriesArchive = 17,
+		TopBoost = 18,
+		TopCreateTodo = 19,
+		TopClearHistory = 20,
+		TopExportHistory = 21,
+		TopDirectMessages = 22,
+		TopReport = 23,
+		LeftAddToFolder = 24,
+		FmtBold = 25,
+		FmtItalic = 26,
+		FmtUnderline = 27,
+		FmtStrikeOut = 28,
+		FmtBlockquote = 29,
+		FmtMonospace = 30,
+		FmtSpoiler = 31,
+		FmtCreateLink = 32,
+		FmtDate = 33,
+		FmtClear = 34,
+	};
+
+	[[nodiscard]] bool contextMenuHidden(ContextMenuFlag flag) const;
+	void setContextMenuHidden(ContextMenuFlag flag, bool hidden);
+	[[nodiscard]] int hiddenTextActionsCount() const;
+	[[nodiscard]] rpl::producer<uint64> contextMenuHiddenChanges() const;
+
+	[[nodiscard]] bool promoteFormattingMenu() const;
+	void setPromoteFormattingMenu(bool enabled);
+	[[nodiscard]] rpl::producer<bool> promoteFormattingMenuChanges() const;
+
+	[[nodiscard]] bool showGhostModeInMenu() const;
+	void setShowGhostModeInMenu(bool enabled);
+	[[nodiscard]] rpl::producer<bool> showGhostModeInMenuChanges() const;
+
+	[[nodiscard]] bool showStreamerModeInMenu() const;
+	void setShowStreamerModeInMenu(bool enabled);
+	[[nodiscard]] rpl::producer<bool> showStreamerModeInMenuChanges() const;
+
+	[[nodiscard]] bool isAllGhostModeEnabled() const;
+	void setAllGhostMode(bool enabled);
+
+	[[nodiscard]] bool replyPrivatelyEnabled() const;
+	void setReplyPrivatelyEnabled(bool enabled);
+	[[nodiscard]] rpl::producer<bool> replyPrivatelyEnabledChanges() const;
+
+	[[nodiscard]] bool showChannelForwards() const;
+	void setShowChannelForwards(bool enabled);
+	[[nodiscard]] rpl::producer<bool> showChannelForwardsChanges() const;
+
+	[[nodiscard]] bool recentReadPostsEnabled() const;
+	void setRecentReadPostsEnabled(bool enabled);
+	[[nodiscard]] rpl::producer<bool> recentReadPostsEnabledChanges() const;
+
+	[[nodiscard]] int recentReadPostsRetentionHours() const;
+	void setRecentReadPostsRetentionHours(int hours);
+	[[nodiscard]] rpl::producer<int> recentReadPostsRetentionHoursChanges() const;
 
 private:
 	Settings();
@@ -306,12 +439,13 @@ private:
 	void parseSpamKeywords();
 	void parseHiddenUsers();
 	void parseFullHiddenUsers();
+	void notifyHiddenUsersPeersUpdated();
 
 	bool _hideMessagesFromBlocked = false;
-	bool _quickBanInRequests = false;
-	bool _massJoinRequests = true;
-	bool _massBanSelectedMessages = true;
-	bool _autoRefreshChannelSubscribers = true;
+	bool _quickBanInRequests = true;
+	bool _massJoinRequests = false;
+	bool _massBanSelectedMessages = false;
+	bool _autoRefreshChannelSubscribers = false;
 	bool _alwaysZoomMediaToScreen = true;
 	bool _showExactTime = false;
 	bool _spamFilterEnabled = false;
@@ -321,7 +455,7 @@ private:
 	std::vector<SpamPattern> _spamPatterns;
 	bool _showNewbieBadge = false;
 	int _newbiePeriodDays = 90;
-	bool _showProfileDetails = true;
+	bool _showProfileDetails = false;
 	bool _ghostMode = false;
 	bool _ghostHideOnline = false;
 	bool _ghostMarkRead = false;
@@ -330,42 +464,61 @@ private:
 	bool _bypassRestrictedContent = false;
 	bool _showUnreadFilterButton = true;
 	bool _unreadOnlyActive = false;
+	bool _showArchiveButtonInTopBar = true;
 	bool _quickMassDeleteMyMessages = false;
 	bool _searchUserMessagesInChat = true;
 	bool _compactChatList = false;
-	bool _disableReactionAnimations = false;
+	bool _disableReactionNotifications = false;
+	bool _liveWallpapersEnabled = false;
+	bool _liveWallpapersKeepPlayingMinimized = false;
+	QMap<QString, LiveWallpaperEntry> _liveWallpapers;
 	bool _disableStories = false;
 	bool _disableNewsFeed = false;
-	bool _showProxyInMenu = true;
-	bool _showMakuGramInMenu = false;
+	bool _showProxyInMenu = false;
+	bool _quickAccountSwitch = true;
+	bool _showAdminLogButtonInTopBar = true;
+	uint64 _activeAccountId = 0;
+	uint64 _previousAccountId = 0;
+	bool _showMakuGramInMenu = true;
 	bool _showFavoriteChannelsInMenu = false;
 	bool _showFavoriteChatsInMenu = false;
-	bool _hideWalletButton = false;
+	bool _hideWalletButton = true;
+	bool _hideMyProfileButton = false;
+	bool _hideAddAccountButton = false;
 	bool _hideCreateGroupButton = false;
 	bool _hideCreateChannelButton = false;
 	bool _hideContactsButton = false;
 	bool _hideCallsButton = false;
-	bool _hideNightModeButton = false;
+	bool _hideNightModeButton = true;
 	bool _hidePhoneNumberInSettings = false;
 	bool _forwardWithoutAuthor = true;
 	bool _showMediaResolution = false;
 	bool _fullscreenMediaSelection = false;
 	bool _expandMediaSendDialog = false;
-	bool _increaseMessageSelectLimit = true;
+	bool _increaseMessageSelectLimit = false;
 	bool _videoVolumeWheel = false;
-	bool _sendMediaHighQuality = false;
+	bool _sendMediaHighQuality = true;
 	bool _streamerMode = false;
 	bool _currencyConverter = false;
 	QString _currencyConverterTargets = "USD,RUB,KZT";
-	bool _hiddenUsersEnabled = true;
+	bool _hiddenUsersEnabled = false;
 	QString _hiddenUsersRaw;
 	QStringList _hiddenUsers;
 	QStringList _hiddenNames;
 	QMap<QString, qint64> _hiddenUsersAddedAt;
-	bool _fullHiddenUsersEnabled = true;
+	bool _fullHiddenUsersEnabled = false;
 	QString _fullHiddenUsersRaw;
 	QStringList _fullHiddenUsers;
 	QMap<QString, qint64> _fullHiddenUsersAddedAt;
+	int _hiddenUsersVersion = 0;
+	uint64 _contextMenuHiddenMask = 0;
+	bool _promoteFormattingMenu = false;
+	bool _showGhostModeInMenu = false;
+	bool _showStreamerModeInMenu = false;
+	bool _replyPrivatelyEnabled = false;
+	bool _showChannelForwards = true;
+	bool _recentReadPostsEnabled = false;
+	int _recentReadPostsRetentionHours = 168;
 
 	rpl::event_stream<bool> _hideMessagesFromBlockedChanges;
 	rpl::event_stream<bool> _quickBanInRequestsChanges;
@@ -388,19 +541,27 @@ private:
 	rpl::event_stream<bool> _bypassRestrictedContentChanges;
 	rpl::event_stream<bool> _showUnreadFilterButtonChanges;
 	rpl::event_stream<bool> _unreadOnlyActiveChanges;
+	rpl::event_stream<bool> _showArchiveButtonInTopBarChanges;
 	rpl::event_stream<bool> _quickMassDeleteMyMessagesChanges;
 	rpl::event_stream<bool> _searchUserMessagesInChatChanges;
 	rpl::event_stream<bool> _compactChatListChanges;
-	rpl::event_stream<bool> _disableReactionAnimationsChanges;
+	rpl::event_stream<bool> _disableReactionNotificationsChanges;
+	rpl::event_stream<bool> _liveWallpapersEnabledChanges;
+	rpl::event_stream<bool> _liveWallpapersKeepPlayingMinimizedChanges;
+	rpl::event_stream<bool> _liveWallpapersChanges;
 	rpl::event_stream<bool> _disableStoriesChanges;
 	rpl::event_stream<bool> _disableNewsFeedChanges;
 	rpl::event_stream<bool> _showProxyInMenuChanges;
+	rpl::event_stream<bool> _quickAccountSwitchChanges;
+	rpl::event_stream<bool> _showAdminLogButtonInTopBarChanges;
 	rpl::event_stream<bool> _showMakuGramInMenuChanges;
 	rpl::event_stream<bool> _showFavoriteChannelsInMenuChanges;
 	rpl::event_stream<bool> _favoriteChannelsChanges;
 	rpl::event_stream<bool> _showFavoriteChatsInMenuChanges;
 	rpl::event_stream<bool> _favoriteChatsChanges;
 	rpl::event_stream<bool> _hideWalletButtonChanges;
+	rpl::event_stream<bool> _hideMyProfileButtonChanges;
+	rpl::event_stream<bool> _hideAddAccountButtonChanges;
 	rpl::event_stream<bool> _hideCreateGroupButtonChanges;
 	rpl::event_stream<bool> _hideCreateChannelButtonChanges;
 	rpl::event_stream<bool> _hideContactsButtonChanges;
@@ -421,6 +582,14 @@ private:
 	rpl::event_stream<bool> _hiddenUsersChanges;
 	rpl::event_stream<bool> _fullHiddenUsersEnabledChanges;
 	rpl::event_stream<bool> _fullHiddenUsersChanges;
+	rpl::event_stream<uint64> _contextMenuHiddenChanges;
+	rpl::event_stream<bool> _promoteFormattingMenuChanges;
+	rpl::event_stream<bool> _showGhostModeInMenuChanges;
+	rpl::event_stream<bool> _showStreamerModeInMenuChanges;
+	rpl::event_stream<bool> _replyPrivatelyEnabledChanges;
+	rpl::event_stream<bool> _showChannelForwardsChanges;
+	rpl::event_stream<bool> _recentReadPostsEnabledChanges;
+	rpl::event_stream<int> _recentReadPostsRetentionHoursChanges;
 };
 
 } // namespace MakuGram

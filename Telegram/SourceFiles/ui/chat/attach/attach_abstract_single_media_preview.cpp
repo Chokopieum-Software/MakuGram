@@ -28,6 +28,16 @@ namespace {
 
 constexpr auto kMinPreviewWidth = 20;
 
+[[nodiscard]] bool IsExpandedForWidget(const QWidget *widget) {
+	for (auto p = widget; p; p = p->parentWidget()) {
+		const auto v = p->property("makugram_expanded");
+		if (v.isValid()) {
+			return v.toBool();
+		}
+	}
+	return MakuGram::Settings::instance().expandMediaSendDialog();
+}
+
 } // namespace
 
 AbstractSingleMediaPreview::AbstractSingleMediaPreview(
@@ -108,7 +118,7 @@ QImage AbstractSingleMediaPreview::generatePriceTagBackground() const {
 }
 
 void AbstractSingleMediaPreview::preparePreview(QImage preview) {
-	const auto expanded = MakuGram::Settings::instance().expandMediaSendDialog();
+	const auto expanded = IsExpandedForWidget(this);
 	const auto previewBaseWidth = expanded ? 672 : st::sendMediaPreviewSize;
 	const auto previewMaxThumbHeight = expanded ? 500 : st::confirmMaxHeight;
 	auto maxW = 0;

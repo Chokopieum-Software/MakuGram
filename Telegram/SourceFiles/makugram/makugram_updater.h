@@ -12,7 +12,7 @@ class SessionController;
 
 namespace MakuGram {
 
-inline constexpr auto kVersion = "1.1.3";
+inline constexpr auto kVersion = "1.2.0";
 inline constexpr auto kGitHubRepo = "MarkAdderly/MakuGram";
 
 void CheckForUpdates(Window::SessionController *controller, bool silent = false);
